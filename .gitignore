@@ -9,6 +9,9 @@ env/
 sessions/
 *.csv
 
+# Saved reference laps (your own data)
+references/
+
 # Editors / OS
 .vscode/
 .idea/

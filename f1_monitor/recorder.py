@@ -21,6 +21,7 @@ import os
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Callable, Dict, List, Optional
 
+from comparison import driver_name, live_delta_ms
 from packets.common import WHEEL_ATTRIBUTES_IN_DISPLAY_ORDER, WHEEL_LABELS, WheelValues
 
 if TYPE_CHECKING:  # avoids a circular import: state.py imports this module
@@ -135,11 +136,23 @@ def _read_tyres(state: "TelemetryState") -> Dict[str, Cell]:
     return row
 
 
+COMPARISON_COLUMNS = ["reference_delta_ms", "rival_car_index"]
+
+
+def _read_comparison(state: "TelemetryState") -> Dict[str, Cell]:
+    row: Dict[str, Cell] = {"reference_delta_ms": live_delta_ms(state)}
+    if state.comparison.rival_car_index is not None:
+        row["rival_car_index"] = state.comparison.rival_car_index
+    return row
+
+
 # Which groups get recorded, in CSV column order. Add new groups here.
+# New groups go at the end so existing column positions never move.
 COLUMN_GROUPS: List[ColumnGroup] = [
     ColumnGroup("lap", LAP_COLUMNS, _read_lap),
     ColumnGroup("car_telemetry", CAR_TELEMETRY_COLUMNS, _read_car_telemetry),
     ColumnGroup("tyres", TYRE_COLUMNS, _read_tyres),
+    ColumnGroup("comparison", COMPARISON_COLUMNS, _read_comparison),
 ]
 
 # Filled in by the recorder itself on every row.
@@ -206,3 +219,24 @@ class DataRecorder:
             for values in zip(*(self.columns[name] for name in self.column_names)):
                 writer.writerow("" if value is None else value for value in values)
         return self.row_count
+
+
+def export_laps_csv(state: "TelemetryState", path: str) -> int:
+    """Every car's completed laps with sector times, one row per lap. Returns rows written."""
+    rows = []
+    player = state.latest_header.player_car_index if state.latest_header else None
+    for car in state.all_cars.cars:
+        for lap in car.completed_laps():
+            rows.append([car.car_index, driver_name(state, car.car_index),
+                         int(car.car_index == player), lap.lap_number, lap.lap_time_ms,
+                         lap.sector1_time_ms, lap.sector2_time_ms, lap.sector3_time_ms,
+                         int(lap.is_valid), int(lap.trace is not None)])
+    if not rows:
+        return 0
+    os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
+    with open(path, "w", newline="", encoding="utf-8") as file:
+        writer = csv.writer(file)
+        writer.writerow(["car_index", "driver", "is_player", "lap_number", "lap_time_ms",
+                         "sector1_ms", "sector2_ms", "sector3_ms", "lap_valid", "has_trace"])
+        writer.writerows(rows)
+    return len(rows)

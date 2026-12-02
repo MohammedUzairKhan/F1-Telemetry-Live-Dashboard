@@ -50,3 +50,31 @@ def dataclass_field_lines(
         indent + "   ".join(entries[start:start + fields_per_line])
         for start in range(0, len(entries), fields_per_line)
     ]
+
+
+def format_delta_ms(milliseconds: Optional[float]) -> str:
+    """+123 -> '+0.123', -1500 -> '-1.500'. None shows as a placeholder."""
+    if milliseconds is None:
+        return "--.---"
+    sign = "+" if milliseconds >= 0 else "-"
+    return f"{sign}{abs(milliseconds) / 1000:.3f}"
+
+
+SPARK_LEVELS = " .:-=+*#%@"
+
+
+def sparkline(values: List[Optional[float]], width: int, low: float, high: float) -> str:
+    """values squeezed into `width` characters, each a level from SPARK_LEVELS (ASCII only)."""
+    if not values or high <= low:
+        return " " * width
+    out = []
+    for column in range(width):
+        start = column * len(values) // width
+        end = max(start + 1, (column + 1) * len(values) // width)
+        chunk = [v for v in values[start:end] if v is not None]
+        if not chunk:
+            out.append(" ")
+            continue
+        level = (sum(chunk) / len(chunk) - low) / (high - low)
+        out.append(SPARK_LEVELS[max(0, min(len(SPARK_LEVELS) - 1, int(level * (len(SPARK_LEVELS) - 1) + 0.5)))])
+    return "".join(out)

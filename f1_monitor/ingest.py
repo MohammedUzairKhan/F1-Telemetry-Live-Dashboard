@@ -10,7 +10,8 @@ from typing import Callable, Dict
 
 from packets import (
     DECODERS, CarDamagePacket, CarStatusPacket, CarTelemetryPacket, LapDataPacket,
-    PacketId, SessionPacket, TimeTrialPacket, decode_header,
+    PacketId, ParticipantsPacket, SessionHistoryPacket, SessionPacket, TimeTrialPacket,
+    decode_header,
 )
 from state import TelemetryState
 
@@ -41,6 +42,18 @@ def handle_lap_data_packet(state: TelemetryState, packet: LapDataPacket) -> None
         return
     state.furthest_lap_distance_m = max(state.furthest_lap_distance_m, player.lap_distance_m)
     state.lap_history.update(player)
+    # Every car, not just yours: lap and sector times plus speed traces for comparisons.
+    state.all_cars.update(packet, state.latest_car_telemetry_packet, state.track_length_m)
+
+
+@register_handler(PacketId.PARTICIPANTS)
+def handle_participants_packet(state: TelemetryState, packet: ParticipantsPacket) -> None:
+    state.latest_participants_packet = packet
+
+
+@register_handler(PacketId.SESSION_HISTORY)
+def handle_session_history_packet(state: TelemetryState, packet: SessionHistoryPacket) -> None:
+    state.all_cars.apply_history(packet)
 
 
 @register_handler(PacketId.TIME_TRIAL)

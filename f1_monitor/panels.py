@@ -5,8 +5,11 @@ then add it to a group in PANEL_GROUPS at the bottom. To hide a panel: comment i
 """
 from typing import Callable, Dict, List, Optional, Sequence
 
+from comparison import (
+    ComparisonView, build_comparison, build_rival_view, driver_name, other_drivers, player_index,
+)
 from formatting import (
-    dataclass_field_lines, format_ms, hex_rows, make_progress_bar,
+    dataclass_field_lines, format_delta_ms, format_ms, hex_rows, make_progress_bar, sparkline,
 )
 from packets import HEADER_SIZE, WheelValues, packet_name
 from packets.car_telemetry import EXPECTED_PACKET_SIZE as CAR_TELEMETRY_EXPECTED_SIZE
@@ -213,6 +216,157 @@ def processed_car_damage_panel(state: TelemetryState, now: float) -> List[str]:
 
 
 # --------------------------------------------------------------------------
+# Lap comparison and other drivers
+# --------------------------------------------------------------------------
+TRACE_WIDTH = 60
+GAIN_THRESHOLD_MS = 10   # per column of the gain/lose row
+
+
+def _trace_rows(distance: List[float], ours: List[Optional[float]], theirs: List[Optional[float]],
+                delta: List[Optional[float]], our_label: str, their_label: str) -> List[str]:
+    """Two speed sparklines and a row showing where time is gained (^) or lost (v)."""
+    speeds = [v for v in list(ours) + list(theirs) if v is not None]
+    if not distance or not speeds:
+        return []
+    low, high = min(speeds), max(speeds)
+    lines = [f"  Speed trace {low:.0f}-{high:.0f} km/h over {distance[-1]:.0f} m",
+             f"  {our_label[:10]:<10} |{sparkline(ours, TRACE_WIDTH, low, high)}|"]
+    if theirs:
+        lines.append(f"  {their_label[:10]:<10} |{sparkline(theirs, TRACE_WIDTH, low, high)}|")
+    if delta and any(v is not None for v in delta):
+        marks = []
+        for column in range(TRACE_WIDTH):
+            start = column * len(delta) // TRACE_WIDTH
+            end = min(len(delta) - 1, max(start + 1, (column + 1) * len(delta) // TRACE_WIDTH))
+            a, b = delta[start], delta[end]
+            if a is None or b is None:
+                marks.append(" ")
+            elif b - a < -GAIN_THRESHOLD_MS:
+                marks.append("^")
+            elif b - a > GAIN_THRESHOLD_MS:
+                marks.append("v")
+            else:
+                marks.append(".")
+        lines.append(f"  {'gain/lose':<10} |{''.join(marks)}|  ^ you gain, v you lose")
+    return lines
+
+
+def _signed(milliseconds: Optional[float]) -> str:
+    return format_delta_ms(milliseconds).strip() if milliseconds is not None else ""
+
+
+def lap_comparison_panel(state: TelemetryState, now: float) -> List[str]:
+    view: ComparisonView = build_comparison(state)
+    lines = [f"-- LAP COMPARISON: {view.compared_label} vs {view.reference_label} --"]
+    live = view.live_delta_ms
+    if live is not None:
+        direction = "slower" if live > 0 else "faster"
+        lines.append(f"  Live delta {format_delta_ms(live)} s ({direction} than the reference here)")
+    lap_label = "Lap so far" if state.comparison.compared_lap is None else "Lap time  "
+    lap_line = (f"  {lap_label} {format_ms(view.compared_lap_time_ms)}  vs  "
+                f"{format_ms(view.reference_lap_time_ms)}")
+    if (state.comparison.compared_lap is not None and view.compared_lap_time_ms
+            and view.reference_lap_time_ms):
+        lap_line += f"   {_signed(view.compared_lap_time_ms - view.reference_lap_time_ms)}"
+    lines.append(lap_line)
+    lines.append("  " + "   ".join(
+        f"{row.name} {format_ms(row.compared_ms)} vs {format_ms(row.reference_ms)} {_signed(row.delta_ms)}"
+        for row in view.sectors))
+    lines += _trace_rows(view.distance_m, view.compared_speed, view.reference_speed, view.delta_ms,
+                         "compared", "reference")
+    if view.note:
+        lines.append(f"  ({view.note})")
+    return lines
+
+
+def drivers_panel(state: TelemetryState, now: float) -> List[str]:
+    lines = ["-- DRIVERS (pick one with [ and ]) --"]
+    me = player_index(state)
+    order = other_drivers(state)
+    if me is not None and state.all_cars.cars[me].latest is not None:
+        order.append(me)
+    if not order:
+        lines.append("  waiting for Lap Data...")
+        return lines
+    order.sort(key=lambda i: state.all_cars.cars[i].latest.car_position or 99)
+    if state.latest_participants_packet is None:
+        lines.append("  (names arrive with the Participants packet, every few seconds)")
+    lines.append(f"  {'':2}{'Pos':>3}  {'Driver':<18}{'Last':>10}{'Best':>10}"
+                 f"{'Best S1':>10}{'Best S2':>10}{'Best S3':>10}")
+    for index in order:
+        car = state.all_cars.cars[index]
+        best = car.best_lap()
+        s1, s2, s3 = car.best_sectors_ms()
+        marker = ">" if index == state.comparison.rival_car_index else ("*" if index == me else " ")
+        lines.append(f"  {marker} {car.latest.car_position:>3}  {driver_name(state, index)[:17]:<18}"
+                     f"{format_ms(car.latest.last_lap_time_ms):>10}"
+                     f"{format_ms(best.lap_time_ms if best else None):>10}"
+                     f"{format_ms(s1):>10}{format_ms(s2):>10}{format_ms(s3):>10}")
+    lines.append("  * you   > picked driver")
+    return lines
+
+
+def _lap_text(lap) -> str:
+    if lap is None:
+        return format_ms(None)
+    return format_ms(lap.lap_time_ms) + ("" if lap.is_valid else "*")
+
+
+def rival_panel(state: TelemetryState, now: float) -> List[str]:
+    view = build_rival_view(state, max_laps=5)
+    if view.car_index is None:
+        return ["-- YOU vs ANOTHER DRIVER --",
+                "  no driver picked (press ] or pick one on the dashboard)"]
+    lines = [f"-- YOU vs {view.name.upper()} ({view.team or 'team unknown'}) --"]
+    position_text = f"  Positions: you P{view.my_position or '-'}, them P{view.position or '-'}"
+    if view.gap_ms:
+        who = "they are ahead" if view.gap_ms > 0 else "you are ahead"
+        position_text += f"   race gap {_signed(abs(view.gap_ms))} s ({who})"
+    lines.append(position_text)
+    my_best = view.my_best.lap_time_ms if view.my_best else None
+    their_best = view.their_best.lap_time_ms if view.their_best else None
+    lines.append(f"  {'':<12}{'Lap':>10}{'S1':>10}{'S2':>10}{'S3':>10}")
+    lines.append(f"  {'Your best':<12}{format_ms(my_best):>10}"
+                 + "".join(f"{format_ms(v):>10}" for v in view.my_best_sectors))
+    lines.append(f"  {'Their best':<12}{format_ms(their_best):>10}"
+                 + "".join(f"{format_ms(v):>10}" for v in view.their_best_sectors))
+    differences = [my_best - their_best if my_best and their_best else None]
+    differences += [a - b if a and b else None
+                    for a, b in zip(view.my_best_sectors, view.their_best_sectors)]
+    lines.append(f"  {'Difference':<12}" + "".join(f"{format_delta_ms(v):>10}" for v in differences))
+    lines.append("  (best lap, and the best of each sector from any valid lap)")
+    if view.laps:
+        lines.append(f"  {'Lap':<5}{'You':>11}{'Them':>11}{'Diff':>9}  "
+                     f"{'S1 diff':>8}{'S2 diff':>8}{'S3 diff':>8}")
+        for pair in view.laps:
+            mine, theirs = pair.mine, pair.theirs
+            diff = mine.lap_time_ms - theirs.lap_time_ms if mine and theirs else None
+            sector_diffs = [None, None, None]
+            if mine and theirs:
+                sector_diffs = [a - b if a and b else None
+                                for a, b in zip(mine.sector_times_ms, theirs.sector_times_ms)]
+            lines.append(f"  {pair.lap_number:<5}{_lap_text(mine):>11}{_lap_text(theirs):>11}"
+                         f"{format_delta_ms(diff):>9}  "
+                         + "".join(f"{format_delta_ms(v):>8}" for v in sector_diffs))
+        lines.append("  (* invalid lap; + means you were slower)")
+    trace_lines = _trace_rows(view.trace_distance_m, view.my_best_speed, view.their_best_speed,
+                              view.best_delta_ms, "your best", "their best")
+    if trace_lines:
+        lines += trace_lines
+    else:
+        lines.append("  Speed trace: needs a full valid lap from both of you while the monitor runs")
+    return lines
+
+
+def comparison_controls_panel(state: TelemetryState, now: float) -> List[str]:
+    lines = ["  keys: [ ] pick driver   r reference (my best / saved / driver)   "
+             ", . compared lap   0 live lap   s save reference"]
+    if state.comparison.message:
+        lines.append(f"  {state.comparison.message}")
+    return lines
+
+
+# --------------------------------------------------------------------------
 # Raw data (exactly what the game sent)
 # --------------------------------------------------------------------------
 def raw_header_panel(state: TelemetryState, now: float) -> List[str]:
@@ -298,6 +452,12 @@ PANEL_GROUPS: Dict[str, List[Panel]] = {
         time_trial_panel,
         recording_panel,
     ],
+    "compare": [
+        lap_comparison_panel,
+        rival_panel,
+        drivers_panel,
+        comparison_controls_panel,
+    ],
     "processed": [
         processed_session_panel,
         processed_lap_data_panel,
@@ -318,7 +478,7 @@ PANEL_GROUPS: Dict[str, List[Panel]] = {
 def render_screen(
     state: TelemetryState,
     now: float,
-    groups: Sequence[str] = ("live", "processed", "raw"),
+    groups: Sequence[str] = ("live", "compare", "processed", "raw"),
 ) -> List[str]:
     lines: List[str] = []
     for group_name in PANEL_GROUPS:           # keeps the group order defined above

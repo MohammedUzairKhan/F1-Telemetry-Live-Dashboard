@@ -12,10 +12,11 @@ from typing import Optional, Tuple
 from packets import (
     CarDamageData, CarDamagePacket, CarStatusData, CarStatusPacket,
     CarTelemetryData, CarTelemetryPacket,
-    LapData, LapDataPacket, PacketHeader, SessionPacket, TimeTrialPacket,
+    LapData, LapDataPacket, PacketHeader, ParticipantsPacket, SessionPacket, TimeTrialPacket,
 )
+from comparison import ComparisonSettings
 from recorder import DataRecorder
-from trackers import LapHistory, TyreStintTracker
+from trackers import FieldLapTracker, LapHistory, TyreStintTracker
 
 
 # --------------------------------------------------------------------------
@@ -72,6 +73,10 @@ class TelemetryState:
     # Trackers: things derived over time (see trackers.py)
     lap_history: LapHistory = field(default_factory=LapHistory)
     tyre_tracker: TyreStintTracker = field(default_factory=TyreStintTracker)
+    all_cars: FieldLapTracker = field(default_factory=FieldLapTracker)  # every car's laps and traces
+
+    # What the lap comparison is set to (see comparison.py). Kept across sessions.
+    comparison: ComparisonSettings = field(default_factory=ComparisonSettings)
 
     # Every recorded value, stored in arrays for plotting / CSV export (see recorder.py).
     # Deliberately NOT cleared when a new session starts.
@@ -85,6 +90,7 @@ class TelemetryState:
     latest_car_status_packet: Optional[CarStatusPacket] = None
     latest_car_damage_packet: Optional[CarDamagePacket] = None
     latest_car_telemetry_packet: Optional[CarTelemetryPacket] = None
+    latest_participants_packet: Optional[ParticipantsPacket] = None
 
     current_session_uid: Optional[int] = None
     furthest_lap_distance_m: float = 0.0  # fallback if track length is unknown
@@ -158,6 +164,11 @@ class TelemetryState:
     def reset_for_new_session(self) -> None:
         self.lap_history.reset()
         self.tyre_tracker.reset()
+        self.all_cars.reset()
+        self.comparison.compared_lap = None
+        self.comparison.rival_car_index = None
+        if self.comparison.reference_kind != "saved":
+            self.comparison.reference_kind = "my_best"
         self.furthest_lap_distance_m = 0.0
         self.latest_session_packet = None
         self.latest_lap_data_packet = None
@@ -165,3 +176,4 @@ class TelemetryState:
         self.latest_car_status_packet = None
         self.latest_car_damage_packet = None
         self.latest_car_telemetry_packet = None
+        self.latest_participants_packet = None

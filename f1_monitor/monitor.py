@@ -2,8 +2,13 @@
 
     python monitor.py              # listen on 0.0.0.0:20777
     python monitor.py --port 20778
-    python monitor.py --show live raw     # panel groups: live, processed, raw
+    python monitor.py --show live compare # panel groups: live, compare, processed, raw
+    python monitor.py --reference references/lap.json   # or a session CSV, e.g. file.csv:7
+    python monitor.py --list-laps sessions/file.csv
     python monitor.py --output-dir my_data   # folder the CSV is saved in (default: sessions)
+
+Keys (Windows): [ ] pick a driver, r change reference, , . pick the compared lap,
+0 back to the live lap, s save a reference lap.
 
 Press Ctrl+C to stop. Everything recorded is then saved to one CSV file. (Closing the
 terminal window instead of pressing Ctrl+C loses the recording.)
@@ -12,7 +17,8 @@ Layout:
     monitor.py    socket loop and CSV export on exit (this file)
     ingest.py     decode a datagram and update the state
     state.py      everything remembered about the game
-    trackers.py   things worked out over time (lap history, tyre projection)
+    trackers.py   things worked out over time (lap history, tyre projection, every car's laps)
+    comparison.py lap comparison: references, live delta, speed traces, you vs another driver
     recorder.py   stores every value in arrays and exports them to CSV
     panels.py     what is drawn on screen
     formatting.py text helpers
@@ -29,10 +35,18 @@ import socket
 import threading
 import time
 
+import comparison
 from dashboard import start_dashboard
+from formatting import format_ms
 from ingest import ingest_datagram
 from panels import PANEL_GROUPS, render_screen, render_summary
+from recorder import export_laps_csv
 from state import TelemetryState
+
+try:  # single key presses without Enter; Windows only
+    import msvcrt
+except ImportError:
+    msvcrt = None
 
 SCREEN_REFRESH_INTERVAL_S = 0.1
 SOCKET_TIMEOUT_S = 0.05
@@ -56,6 +70,48 @@ def export_recording(state: TelemetryState, output_path: str) -> None:
         return
     rows = recorder.export_csv(output_path)
     print(f"Saved {rows} rows x {len(recorder.column_names)} columns to {os.path.abspath(output_path)}")
+    laps_path = output_path[:-4] + "_laps.csv"
+    lap_rows = export_laps_csv(state, laps_path)
+    if lap_rows:
+        print(f"Saved {lap_rows} laps (every driver, with sector times) to {os.path.abspath(laps_path)}")
+
+
+# Terminal keys for the comparison panels. The dashboard changes the same settings.
+KEY_ACTIONS = {
+    "]": lambda state: comparison.cycle_rival(state, +1),
+    "[": lambda state: comparison.cycle_rival(state, -1),
+    "r": comparison.cycle_reference,
+    ",": lambda state: comparison.cycle_compared_lap(state, -1),
+    ".": lambda state: comparison.cycle_compared_lap(state, +1),
+    "0": lambda state: comparison.set_compared_lap(state, None),
+    "s": comparison.save_compared_lap,
+}
+
+
+def handle_keys(state: TelemetryState) -> None:
+    if msvcrt is None:
+        return
+    while msvcrt.kbhit():
+        key = msvcrt.getwch()
+        if key in ("\x00", "\xe0"):   # arrow/function keys come as two characters
+            msvcrt.getwch()
+            continue
+        action = KEY_ACTIONS.get(key.lower())
+        if action is not None:
+            action(state)
+
+
+def list_laps(path: str) -> None:
+    laps = comparison.read_csv_laps(path)
+    if not laps:
+        print(f"No complete laps in {path}")
+        return
+    print(f"Complete laps in {path} (use one with --reference {path}:LAP or :SESSION:LAP):")
+    for lap in laps:
+        r = lap.record
+        print(f"  session {lap.session_index}  lap {r.lap_number:>3}  {format_ms(r.lap_time_ms)}  "
+              f"S1 {format_ms(r.sector1_time_ms)}  S2 {format_ms(r.sector2_time_ms)}  "
+              f"S3 {format_ms(r.sector3_time_ms)}  {'valid' if r.is_valid else 'invalid'}")
 
 
 def main() -> None:
@@ -77,7 +133,18 @@ def main() -> None:
     parser.add_argument(
         "--dashboard-port", type=int, default=8765,
         help="port for the web dashboard (default: 8765)")
+    parser.add_argument(
+        "--reference", metavar="FILE[:LAP]",
+        help="saved reference lap to compare against: a .json from references/, or a recorded "
+             "session CSV (its fastest valid lap, or FILE.csv:LAP, or FILE.csv:SESSION:LAP)")
+    parser.add_argument(
+        "--list-laps", metavar="CSV",
+        help="list the complete laps in a recorded session CSV, then exit")
     args = parser.parse_args()
+
+    if args.list_laps:
+        list_laps(args.list_laps)
+        return
 
     output_path = os.path.join(
         args.output_dir, time.strftime("f1_session_%Y%m%d_%H%M%S.csv"))
@@ -90,6 +157,11 @@ def main() -> None:
     udp_socket.settimeout(SOCKET_TIMEOUT_S)
 
     state = TelemetryState()
+    if args.reference:
+        try:
+            comparison.use_saved_reference(state, args.reference)
+        except (OSError, ValueError, KeyError) as error:
+            parser.error(f"could not load --reference {args.reference}: {error}")
     data_lock = threading.Lock()
     dashboard = None
     dashboard_url = None
@@ -111,10 +183,12 @@ def main() -> None:
 
             with data_lock:
                 state.connection.update_rate(now)
+                handle_keys(state)
 
             if now - last_draw_time >= SCREEN_REFRESH_INTERVAL_S:
                 last_draw_time = now
-                lines = render_screen(state, now, args.show)
+                with data_lock:  # the dashboard can change the comparison settings
+                    lines = render_screen(state, now, args.show)
                 if dashboard_url is not None:
                     lines.append(f"Live dashboard: {dashboard_url}")
                 draw(lines)
