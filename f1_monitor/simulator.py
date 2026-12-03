@@ -1,14 +1,15 @@
 """A fake F1 25 session for trying the monitor without the game.
 
-Sends the same UDP packets the game does (Session, Participants, Lap Data, Car Telemetry,
-Car Status, Car Damage, Session History, Car Setups, Motion Ex) for a handful of cars
-lapping a made-up track roughly the size of the Red Bull Ring. Run the monitor, then in
-another window:
+Sends the same UDP packets the game does (Motion, Session, Participants, Lap Data, Car
+Telemetry, Car Status, Car Damage, Session History, Car Setups, Motion Ex) for a handful of
+cars lapping a made-up track roughly the size of the Red Bull Ring, or a rough sketch of
+Melbourne (see sim_tracks.py). Run the monitor, then in another window:
 
     python simulator.py                  # 6 cars, real time, to 127.0.0.1:20777
     python simulator.py --speed 4        # four times faster
     python simulator.py --cars 10 --laps 5
     python simulator.py --handling lockups   # give your car a problem for the setup assistant
+    python simulator.py --track melbourne   # for the track map
 
 The packets match the F1 25 layout for every field the monitor reads; fields it doesn't
 read are zero.
@@ -29,20 +30,15 @@ from packets.car_telemetry import CAR_TELEMETRY_STRUCT, TRAILER_STRUCT as TELEME
 from packets.header import HEADER_STRUCT, PacketId
 from packets.lap_data import LAP_DATA_STRUCT, TRAILER_STRUCT as LAP_TRAILER
 from packets.motion_ex import EXPECTED_PACKET_SIZE as MOTION_EX_SIZE, LEADING_STRUCT as MOTION_EX_STRUCT
+from packets.motion import CAR_MOTION_STRUCT
 from packets.session import SESSION_START_STRUCT
 from packets.session_history import LAP_STRUCT as HISTORY_LAP_STRUCT, SUMMARY_STRUCT
+from sim_tracks import AUSTRIA_CORNERS, TRACK_NAMES, SimTrack, get_track
 
 CARS_IN_PACKET = 22
 TRACK_LENGTH_M = 4318
-TRACK_ID = 17            # Austria in the game's track list
-SECTOR_STARTS_M = (1380.0, 2890.0)
 TICK_HZ = 60
-# (distance m, corner speed km/h) for each corner of the made-up track
-CORNERS = [(330, 95), (1120, 80), (1540, 110), (2020, 160), (2560, 130), (3020, 150),
-           (3520, 185), (4020, 170)]
-TOP_SPEED_KPH = 318
-BRAKING_MS2 = 38.0
-ACCELERATION_MS2 = 11.0
+CORNERS = AUSTRIA_CORNERS
 DRIVER_NAMES = ["VERSTAPPEN", "NORRIS", "LECLERC", "PLAYER", "HAMILTON", "PIASTRI",
                 "RUSSELL", "SAINZ", "ALONSO", "GASLY", "OCON", "ALBON"]
 TEAMS = [2, 8, 1, 3, 1, 8, 0, 3, 4, 5, 7, 3]
@@ -88,27 +84,11 @@ def corner_offset_m(distance_m: float) -> float:
     return best
 
 
-def ideal_speed_mps(distance_m: float) -> Tuple[float, bool]:
-    """(speed, braking) at a point on the lap for a perfect driver."""
-    best = TOP_SPEED_KPH / 3.6
-    braking = False
-    for corner_m, corner_kph in CORNERS:
-        corner = corner_kph / 3.6
-        ahead = (corner_m - distance_m) % TRACK_LENGTH_M      # metres until the corner
-        behind = (distance_m - corner_m) % TRACK_LENGTH_M     # metres since the corner
-        approach = math.sqrt(corner * corner + 2 * BRAKING_MS2 * ahead)
-        exit_speed = math.sqrt(corner * corner + 2 * ACCELERATION_MS2 * behind)
-        if approach < best:
-            best, braking = approach, True
-        if exit_speed < best:
-            best, braking = exit_speed, False
-    return best, braking
-
-
 @dataclass
 class SimCar:
     index: int
     pace: float                      # 1.0 = perfect
+    track: SimTrack = field(default_factory=lambda: get_track("austria"))
     lap_number: int = 1
     lap_distance_m: float = 0.0
     total_distance_m: float = 0.0
@@ -121,21 +101,25 @@ class SimCar:
     lap_form: float = 1.0            # this lap's extra variation
     speed_kph: float = 0.0
     braking: bool = False
+    steer: float = 0.0
+    lateral_offset_m: float = 0.0    # where on the track width this car drives
     history: List[Tuple[int, int, int, int, bool]] = field(default_factory=list)
 
     def step(self, dt: float, rng: random.Random) -> None:
-        speed, self.braking = ideal_speed_mps(max(0.0, self.lap_distance_m))
+        speed, self.braking = self.track.speed_at(max(0.0, self.lap_distance_m))
+        self.steer = self.track.steer_at(max(0.0, self.lap_distance_m))
         speed *= self.pace * self.lap_form
         self.speed_kph = speed * 3.6
         self.lap_distance_m += speed * dt
         self.total_distance_m += speed * dt
         self.lap_time_ms += dt * 1000
-        if self.sector == 0 and self.lap_distance_m >= SECTOR_STARTS_M[0]:
+        sector_starts = self.track.sector_starts_m
+        if self.sector == 0 and self.lap_distance_m >= sector_starts[0]:
             self.sector, self.s1_ms = 1, int(self.lap_time_ms)
-        elif self.sector == 1 and self.lap_distance_m >= SECTOR_STARTS_M[1]:
+        elif self.sector == 1 and self.lap_distance_m >= sector_starts[1]:
             self.sector, self.s2_ms = 2, int(self.lap_time_ms) - self.s1_ms
-        if self.lap_distance_m >= TRACK_LENGTH_M:
-            overshoot = self.lap_distance_m - TRACK_LENGTH_M
+        if self.lap_distance_m >= self.track.length_m:
+            overshoot = self.lap_distance_m - self.track.length_m
             lap_ms = int(self.lap_time_ms - overshoot / speed * 1000)
             self.history.append((lap_ms, self.s1_ms, self.s2_ms, lap_ms - self.s1_ms - self.s2_ms,
                                  not self.invalid))
@@ -159,7 +143,7 @@ def _pad(data: bytes, size: int) -> bytes:
 
 class Simulation:
     def __init__(self, car_count: int = 6, player_index: int = 3, seed: int = 1,
-                 handling: str = "neutral") -> None:
+                 handling: str = "neutral", track: str = "austria") -> None:
         self.rng = random.Random(seed)
         self.handling = HANDLING_PROFILES[handling]
         self.handling_rng = random.Random(seed + 1)   # separate, so lap times don't change
@@ -167,8 +151,10 @@ class Simulation:
         self._was_exiting = False
         self._front_lock_until = self._rear_lock_until = self._spin_until = -1.0
         self.player_index = player_index
+        self.track = get_track(track)
         self.uid = self.rng.getrandbits(63)
-        self.cars = [SimCar(i, pace=1.0 - 0.006 * i + self.rng.uniform(-0.002, 0.002))
+        self.cars = [SimCar(i, pace=1.0 - 0.006 * i + self.rng.uniform(-0.002, 0.002),
+                            track=self.track, lateral_offset_m=self.rng.uniform(-2.5, 2.5))
                      for i in range(car_count)]
         for car in self.cars:   # staggered start, like a practice session in progress
             car.lap_distance_m = car.total_distance_m = -15.0 * car.index
@@ -178,7 +164,7 @@ class Simulation:
 
     # ---- packets -------------------------------------------------------------
     def session_packet(self) -> bytes:
-        body = SESSION_START_STRUCT.pack(0, 34, 24, 10, TRACK_LENGTH_M, 1, TRACK_ID)
+        body = SESSION_START_STRUCT.pack(0, 34, 24, 10, self.track.length_m, 1, self.track.track_id)
         return self._h(PacketId.SESSION) + _pad(body, 724)
 
     def participants_packet(self) -> bytes:
@@ -234,6 +220,9 @@ class Simulation:
     @staticmethod
     def pedals(car: SimCar) -> Tuple[float, float, float]:
         """(throttle 0-1, brake 0-1, steer -1..1) at the car's point on the lap."""
+        if car.track.name != "austria":
+            steer = car.track.steer_at(max(0.0, car.lap_distance_m))
+            return (0.0, 1.0, steer) if car.braking else (1.0, 0.0, steer)
         offset = corner_offset_m(car.lap_distance_m)
         in_corner = abs(offset) <= CORNER_ZONE_M
         steer = 0.35 if in_corner else 0.0
@@ -287,6 +276,18 @@ class Simulation:
                 else b"\x00" * CAR_SETUP_STRUCT.size
         return self._h(PacketId.CAR_SETUPS) + body + SETUPS_TRAILER.pack(0.0)
 
+    def motion_packet(self) -> bytes:
+        body = b""
+        for i in range(CARS_IN_PACKET):
+            if i >= len(self.cars):
+                body += b"\x00" * CAR_MOTION_STRUCT.size
+                continue
+            c = self.cars[i]
+            x, z = self.track.position_at(max(0.0, c.lap_distance_m), c.lateral_offset_m)
+            body += CAR_MOTION_STRUCT.pack(x, 0.0, z, 0.0, 0.0, 0.0, 0, 0, 0, 0, 0, 0,
+                                           0.0, 0.0, 0.0, 0.0, 0.0, 0.0)
+        return self._h(PacketId.MOTION) + body
+
     def car_status_packet(self) -> bytes:
         entry = _pad(CAR_STATUS_STRUCT.pack(0, 0, 1, 56, 0, 50.0, 110.0, 20.0, 13000, 4000, 8,
                                             0, 0, 18, 17, 3, 0), CAR_STATUS_ENTRY_SIZE)
@@ -294,7 +295,7 @@ class Simulation:
 
     def car_damage_packet(self) -> bytes:
         player = self.cars[self.player_index] if self.player_index < len(self.cars) else self.cars[0]
-        wear = 2.0 + player.total_distance_m / TRACK_LENGTH_M * 1.6
+        wear = 2.0 + player.total_distance_m / self.track.length_m * 1.6
         rear = self.handling.rear_wear_factor
         entry = _pad(CAR_DAMAGE_STRUCT.pack(wear * 0.9 * rear, wear * rear, wear * 0.8, wear * 0.85,
                                             0, 0, 0, 0),
@@ -322,6 +323,8 @@ class Simulation:
             self.frame += 1
             self.session_time += dt
             out = [self.lap_data_packet(), self.car_telemetry_packet(), self.motion_ex_packet()]
+            if self.frame % 2 == 0:   # 30 a second
+                out.append(self.motion_packet())
             if self.frame % TICK_HZ == 1:
                 out.append(self.session_packet())
             if self.frame % (TICK_HZ // 2) == 1:
@@ -345,12 +348,16 @@ def main() -> None:
     parser.add_argument("--speed", type=float, default=1.0, help="time multiplier (2 = twice as fast)")
     parser.add_argument("--handling", choices=list(HANDLING_PROFILES), default="neutral",
                         help="a handling problem for your car, for trying the setup assistant")
+    parser.add_argument("--track", choices=TRACK_NAMES, default="austria",
+                        help="melbourne shows the track map (a rough sketch, not the real layout)")
     args = parser.parse_args()
 
-    simulation = Simulation(car_count=max(2, min(CARS_IN_PACKET, args.cars)), handling=args.handling)
+    simulation = Simulation(car_count=max(2, min(CARS_IN_PACKET, args.cars)), handling=args.handling,
+                            track=args.track)
     udp = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     print(f"Sending a simulated session to {args.host}:{args.port} "
-          f"({len(simulation.cars)} cars, {args.laps} laps, x{args.speed}). Ctrl+C to stop.")
+          f"({simulation.track.name}, {len(simulation.cars)} cars, {args.laps} laps, x{args.speed}). "
+          f"Ctrl+C to stop.")
     start = time.perf_counter()
     try:
         for tick, datagrams in enumerate(simulation.ticks(args.laps)):
