@@ -10,7 +10,8 @@ from typing import Callable, Dict
 
 from packets import (
     DECODERS, CarDamagePacket, CarSetupsPacket, CarStatusPacket, CarTelemetryPacket, LapDataPacket,
-    MotionExPacket, PacketId, ParticipantsPacket, SessionHistoryPacket, SessionPacket, TimeTrialPacket,
+    MotionExPacket, MotionPacket, PacketId, ParticipantsPacket, SessionHistoryPacket, SessionPacket,
+    TimeTrialPacket,
     decode_header,
 )
 from state import TelemetryState
@@ -32,6 +33,13 @@ def register_handler(packet_id: PacketId):
 @register_handler(PacketId.SESSION)
 def handle_session_packet(state: TelemetryState, packet: SessionPacket) -> None:
     state.latest_session_packet = packet
+    state.track_map.set_track(packet.session.track_id, packet.session.track_length_m)
+
+
+@register_handler(PacketId.MOTION)
+def handle_motion_packet(state: TelemetryState, packet: MotionPacket) -> None:
+    state.latest_motion_packet = packet
+    state.track_map.add_positions(packet, state.latest_lap_data_packet)
 
 
 @register_handler(PacketId.LAP_DATA)
@@ -44,6 +52,7 @@ def handle_lap_data_packet(state: TelemetryState, packet: LapDataPacket) -> None
     state.lap_history.update(player)
     # Every car, not just yours: lap and sector times plus speed traces for comparisons.
     state.all_cars.update(packet, state.latest_car_telemetry_packet, state.track_length_m)
+    state.track_map.update_lap(player, state.all_cars.sector_start_distances_m)
 
 
 @register_handler(PacketId.PARTICIPANTS)
@@ -75,6 +84,7 @@ def handle_car_damage_packet(state: TelemetryState, packet: CarDamagePacket) -> 
 @register_handler(PacketId.CAR_TELEMETRY)
 def handle_car_telemetry_packet(state: TelemetryState, packet: CarTelemetryPacket) -> None:
     state.latest_car_telemetry_packet = packet
+    state.track_map.add_telemetry(state.player_lap_data, packet.player)
     # Car Telemetry is the fastest packet, so it sets the recording rate: one row each time.
     state.recorder.record_row(state)
 
