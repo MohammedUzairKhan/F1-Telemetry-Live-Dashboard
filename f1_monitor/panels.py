@@ -14,6 +14,7 @@ from formatting import (
 from packets import HEADER_SIZE, WheelValues, packet_name
 from packets.car_telemetry import EXPECTED_PACKET_SIZE as CAR_TELEMETRY_EXPECTED_SIZE
 from packets.lap_data import EXPECTED_PACKET_SIZE
+from setup_assistant import GOAL_DESCRIPTIONS, GOALS
 from state import TelemetryState
 from trackers import MIN_LAPS_OF_DATA_FOR_PROJECTION, TYRE_WEAR_LIMIT_PERCENT
 
@@ -367,6 +368,50 @@ def comparison_controls_panel(state: TelemetryState, now: float) -> List[str]:
 
 
 # --------------------------------------------------------------------------
+# Setup assistant
+# --------------------------------------------------------------------------
+def _balance_text(value: Optional[float]) -> str:
+    if value is None:
+        return "--"
+    if abs(value) < 0.3:
+        return "neutral"
+    return f"{'under' if value > 0 else 'over'}steer {abs(value):.1f}°"
+
+
+def setup_assistant_panel(state: TelemetryState, now: float) -> List[str]:
+    advice = state.setup_advice()
+    goals = "  ".join(f"[{name}]" if key == advice.goal else name for key, name in GOALS.items())
+    lines = ["-- SETUP ASSISTANT --",
+             f"  Goal: {goals}   (g to change)",
+             f"  {GOAL_DESCRIPTIONS[advice.goal]}",
+             f"  {advice.message}"]
+    stats = advice.stats
+    if stats:
+        flat_out = stats.get("full_throttle_share")
+        lines.append(
+            f"  Lock-ups F/R {stats['front_lockups']}/{stats['rear_lockups']}   "
+            f"Wheelspin {stats['wheelspins']}   "
+            f"Flat out {'--' if flat_out is None else f'{flat_out:.0%}'}   "
+            f"over {advice.laps_covered:.1f} laps")
+        lines.append(f"  Balance  entry {_balance_text(stats['entry_balance_deg'])}   "
+                     f"mid {_balance_text(stats['mid_balance_deg'])}   "
+                     f"exit {_balance_text(stats['exit_balance_deg'])}")
+    if not advice.ready:
+        return lines
+    if advice.symptoms:
+        lines.append("  Found: " + "; ".join(symptom.description for symptom in advice.symptoms))
+    for number, suggestion in enumerate(advice.suggestions, start=1):
+        if suggestion.at_limit:
+            lines.append(f"     {suggestion.parameter.label}: already at its limit "
+                         f"({suggestion.parameter.format(suggestion.current)})")
+            continue
+        lines.append(f"  {number}. {suggestion.parameter.label:<26} {suggestion.change_text:<28} "
+                     f"{suggestion.effect}")
+        lines.append(f"     because: {'; '.join(suggestion.reasons[:2])}")
+    return lines
+
+
+# --------------------------------------------------------------------------
 # Raw data (exactly what the game sent)
 # --------------------------------------------------------------------------
 def raw_header_panel(state: TelemetryState, now: float) -> List[str]:
@@ -458,6 +503,9 @@ PANEL_GROUPS: Dict[str, List[Panel]] = {
         drivers_panel,
         comparison_controls_panel,
     ],
+    "setup": [
+        setup_assistant_panel,
+    ],
     "processed": [
         processed_session_panel,
         processed_lap_data_panel,
@@ -478,7 +526,7 @@ PANEL_GROUPS: Dict[str, List[Panel]] = {
 def render_screen(
     state: TelemetryState,
     now: float,
-    groups: Sequence[str] = ("live", "compare", "processed", "raw"),
+    groups: Sequence[str] = ("live", "compare", "setup", "processed", "raw"),
 ) -> List[str]:
     lines: List[str] = []
     for group_name in PANEL_GROUPS:           # keeps the group order defined above

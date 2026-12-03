@@ -2,13 +2,13 @@
 
     python monitor.py              # listen on 0.0.0.0:20777
     python monitor.py --port 20778
-    python monitor.py --show live compare # panel groups: live, compare, processed, raw
+    python monitor.py --show live setup   # panel groups: live, compare, setup, processed, raw
     python monitor.py --reference references/lap.json   # or a session CSV, e.g. file.csv:7
     python monitor.py --list-laps sessions/file.csv
     python monitor.py --output-dir my_data   # folder the CSV is saved in (default: sessions)
 
 Keys (Windows): [ ] pick a driver, r change reference, , . pick the compared lap,
-0 back to the live lap, s save a reference lap.
+0 back to the live lap, s save a reference lap, g change the setup assistant's goal.
 
 Press Ctrl+C to stop. Everything recorded is then saved to one CSV file. (Closing the
 terminal window instead of pressing Ctrl+C loses the recording.)
@@ -19,6 +19,7 @@ Layout:
     state.py      everything remembered about the game
     trackers.py   things worked out over time (lap history, tyre projection, every car's laps)
     comparison.py lap comparison: references, live delta, speed traces, you vs another driver
+    setup_assistant.py  setup suggestions for a goal (pace, tyre wear, driveability)
     recorder.py   stores every value in arrays and exports them to CSV
     panels.py     what is drawn on screen
     formatting.py text helpers
@@ -76,8 +77,9 @@ def export_recording(state: TelemetryState, output_path: str) -> None:
         print(f"Saved {lap_rows} laps (every driver, with sector times) to {os.path.abspath(laps_path)}")
 
 
-# Terminal keys for the comparison panels. The dashboard changes the same settings.
+# Terminal keys for the comparison and setup panels. The dashboard changes the same settings.
 KEY_ACTIONS = {
+    "g": lambda state: state.setup_assistant.cycle_goal(),
     "]": lambda state: comparison.cycle_rival(state, +1),
     "[": lambda state: comparison.cycle_rival(state, -1),
     "r": comparison.cycle_reference,
