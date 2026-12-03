@@ -66,6 +66,15 @@ def live_lap_panel(state: TelemetryState, now: float) -> List[str]:
     lines.append(f"  S1 {format_ms(player.sector1_time_ms)}   S2 {format_ms(player.sector2_time_ms)}")
     lines.append(f"  {make_progress_bar(progress_fraction)} {progress_fraction * 100:5.1f}%   "
                  f"{player.lap_distance_m:7.1f} m / {length_text} m{estimate_note}")
+    track_map = state.track_map
+    if track_map.corners:
+        inside = track_map.corner_at(player.lap_distance_m)
+        upcoming = track_map.next_corner(player.lap_distance_m)
+        where = f"in turn {inside.number} ({inside.direction})" if inside is not None else "straight"
+        if upcoming is not None:
+            corner, metres = upcoming
+            where += f"   next turn {corner.number} ({corner.direction}) in {metres:.0f} m"
+        lines.append(f"  Track map  {where}")
     return lines
 
 
