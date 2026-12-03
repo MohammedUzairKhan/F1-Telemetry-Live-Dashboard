@@ -25,7 +25,7 @@ Options:
 
 ```bash
 python monitor.py --port 20778            # listen on a different UDP port
-python monitor.py --show live compare     # panel groups: live, compare, processed, raw
+python monitor.py --show live setup       # panel groups: live, compare, setup, processed, raw
 python monitor.py --output-dir my_data    # where the CSV is saved (default: sessions)
 python monitor.py --no-dashboard          # terminal display only
 python monitor.py --reference references/my_lap.json          # compare against a saved lap
@@ -71,8 +71,39 @@ Speed traces need a lap that was driven from start to finish while the monitor w
 | `,` `.` | step the compared lap back / forward through your laps |
 | `0` | back to comparing your live lap |
 | `s` | save the compared lap (or your best) as a reference |
+| `g` | change the setup assistant's goal: pace, tyre wear, driveability |
 
 The dashboard and the terminal share the same choices.
+
+## Setup assistant
+
+Pick a goal and the assistant suggests setup changes from how your car is actually behaving over the last few laps:
+
+| Goal | What it aims for |
+| --- | --- |
+| **Optimised pace** | A balanced car (no understeer or oversteer), tyres in their temperature window, and wing levels that suit the track (less wing where most of the lap is flat out, more where it's twisty) |
+| **Optimised tyre wear** | Cooler tyres, even wear front to rear, less sliding and wheelspin. Prefers pressure, camber, toe and anti-roll bar changes |
+| **Optimised driveability** | Fewer lock-ups, less wheelspin, no snap oversteer on entry or exit. Prefers brake bias/pressure, differential, rear suspension and rear wing changes |
+
+Change the goal with the buttons on the dashboard's **Setup assistant** card or the `g` key in the terminal.
+
+What it measures (from the **Motion Ex** packet's per-wheel slip and the **Car Telemetry** packet):
+
+- **Lock-ups**, front and rear: a wheel's slip ratio below -0.2 under braking, counted per lap
+- **Wheelspin**: a rear wheel's slip ratio above 0.2 on the throttle, counted per lap
+- **Balance** on corner entry (braking), mid-corner (coasting) and exit (on the power): how much more the front tyres slide sideways than the rears (understeer) or the other way round (oversteer)
+- **Tyre surface temperatures** per axle, against a window of about 85 to 105 °C
+- **Tyre wear rate** front against rear (from the tyre projection)
+- **Peak front brake temperatures**, and the **share of the lap spent flat out**
+
+Each finding has a severity, and each goal weights the findings differently. The same finding can also be fixed differently per goal: hot tyres get lower pressures for pace, but lower pressures plus less camber and toe for tyre wear. Opposing findings cancel out, and track-based wing changes never undo a balance fix. Each suggestion shows the current value (from the **Car Setups** packet), the value to try, and why; values are kept inside the setup screen's ranges.
+
+Tips:
+
+- Drive at least half a lap (ideally three) before trusting the advice. The panel says when it's still collecting data.
+- Change one or two things at a time. When the assistant sees your setup change, it starts measuring afresh.
+- The rules are rules of thumb for how the F1 games' setup options behave, not a physics model, and the thresholds are constants at the top of `setup_assistant.py` if you want to tune them.
+- Motion Ex is only sent for your own car, so the assistant works on your car only.
 
 ## Trying it without the game
 
@@ -81,12 +112,15 @@ The dashboard and the terminal share the same choices.
 ```bash
 python monitor.py               # in one window
 python simulator.py --speed 4   # in another: 6 cars, 4x real time
+python simulator.py --speed 4 --handling oversteer   # give your car a problem for the setup assistant
 ```
+
+`--handling` can be `neutral` (default), `lockups`, `oversteer` (with wheelspin), `understeer` or `hot_tyres` (with fast rear wear).
 
 Tests (also driven by the simulator, plus the recordings in `sessions/` if present):
 
 ```bash
-python -m unittest test_comparison -v
+python -m unittest test_comparison test_setup_assistant -v
 ```
 
 ## Layout
@@ -98,13 +132,14 @@ python -m unittest test_comparison -v
 | `state.py` | Everything remembered about the game |
 | `trackers.py` | Things worked out over time (lap history, tyre wear projection, every car's laps and speed traces) |
 | `comparison.py` | Lap comparison: references, live delta, sector and speed-trace comparison, you vs another driver |
+| `setup_assistant.py` | Setup assistant: handling measurements (lock-ups, wheelspin, balance, temperatures) and goal-based setup suggestions |
 | `recorder.py` | Stores every value and exports it to CSV |
 | `panels.py` | What is drawn in the terminal |
 | `dashboard.py` | Local web dashboard server |
 | `formatting.py` | Text helpers |
 | `simulator.py` | Sends a simulated session for testing without the game |
-| `test_comparison.py` | Tests |
-| `packets/` | One decoder per packet type (header, session, lap data, car telemetry, status, damage, time trial, participants, session history) |
+| `test_comparison.py`, `test_setup_assistant.py` | Tests |
+| `packets/` | One decoder per packet type (header, session, lap data, car telemetry, status, damage, time trial, participants, session history, car setups, motion ex) |
 
 Recorded sessions go in `sessions/` and saved reference laps in `references/`; neither is tracked by git.
 
