@@ -1,12 +1,14 @@
 """A fake F1 25 session for trying the monitor without the game.
 
 Sends the same UDP packets the game does (Session, Participants, Lap Data, Car Telemetry,
-Car Status, Car Damage, Session History) for a handful of cars lapping a made-up track
-roughly the size of the Red Bull Ring. Run the monitor, then in another window:
+Car Status, Car Damage, Session History, Car Setups, Motion Ex) for a handful of cars
+lapping a made-up track roughly the size of the Red Bull Ring. Run the monitor, then in
+another window:
 
     python simulator.py                  # 6 cars, real time, to 127.0.0.1:20777
     python simulator.py --speed 4        # four times faster
     python simulator.py --cars 10 --laps 5
+    python simulator.py --handling lockups   # give your car a problem for the setup assistant
 
 The packets match the F1 25 layout for every field the monitor reads; fields it doesn't
 read are zero.
@@ -20,11 +22,13 @@ import time
 from dataclasses import dataclass, field
 from typing import Iterator, List, Tuple
 
+from packets.car_setups import CAR_SETUP_STRUCT, TRAILER_STRUCT as SETUPS_TRAILER
 from packets.car_status import LEADING_STRUCT as CAR_STATUS_STRUCT
 from packets.car_damage import LEADING_STRUCT as CAR_DAMAGE_STRUCT
 from packets.car_telemetry import CAR_TELEMETRY_STRUCT, TRAILER_STRUCT as TELEMETRY_TRAILER
 from packets.header import HEADER_STRUCT, PacketId
 from packets.lap_data import LAP_DATA_STRUCT, TRAILER_STRUCT as LAP_TRAILER
+from packets.motion_ex import EXPECTED_PACKET_SIZE as MOTION_EX_SIZE, LEADING_STRUCT as MOTION_EX_STRUCT
 from packets.session import SESSION_START_STRUCT
 from packets.session_history import LAP_STRUCT as HISTORY_LAP_STRUCT, SUMMARY_STRUCT
 
@@ -45,6 +49,43 @@ TEAMS = [2, 8, 1, 3, 1, 8, 0, 3, 4, 5, 7, 3]
 PARTICIPANT_ENTRY_SIZE = 57          # F1 25
 CAR_STATUS_ENTRY_SIZE = 55
 CAR_DAMAGE_ENTRY_SIZE = 46
+CORNER_ZONE_M = 120      # steering from this far before a corner to this far after it
+APEX_ZONE_M = 30         # coasting through the middle of the corner
+
+
+@dataclass(frozen=True)
+class HandlingProfile:
+    """How the player's car behaves, so the setup assistant has something to find."""
+    entry_balance_deg: float = 0.0    # + understeer, - oversteer
+    mid_balance_deg: float = 0.0
+    exit_balance_deg: float = 0.0
+    front_lock_chance: float = 0.0    # per braking zone
+    rear_lock_chance: float = 0.0
+    spin_chance: float = 0.0          # per corner exit
+    front_surface_c: int = 95
+    rear_surface_c: int = 90
+    rear_wear_factor: float = 1.0     # >1: rears wear faster than normal
+
+
+HANDLING_PROFILES = {
+    "neutral": HandlingProfile(),
+    "lockups": HandlingProfile(front_lock_chance=0.8, rear_lock_chance=0.1),
+    "oversteer": HandlingProfile(entry_balance_deg=-1.5, exit_balance_deg=-2.5, spin_chance=0.7),
+    "understeer": HandlingProfile(entry_balance_deg=2.0, mid_balance_deg=2.5, exit_balance_deg=1.2),
+    "hot_tyres": HandlingProfile(front_surface_c=108, rear_surface_c=116, rear_wear_factor=1.8),
+}
+DEFAULT_SETUP = (25, 22, 60, 55, -3.0, -1.6, 0.05, 0.20, 20, 10, 10, 8, 20, 50, 100, 56, 50,
+                 22.5, 22.5, 26.0, 26.0, 6, 50.0)
+
+
+def corner_offset_m(distance_m: float) -> float:
+    """Signed distance to the nearest corner (negative before it, positive after it)."""
+    best = None
+    for corner_m, _ in CORNERS:
+        offset = (distance_m - corner_m + TRACK_LENGTH_M / 2) % TRACK_LENGTH_M - TRACK_LENGTH_M / 2
+        if best is None or abs(offset) < abs(best):
+            best = offset
+    return best
 
 
 def ideal_speed_mps(distance_m: float) -> Tuple[float, bool]:
@@ -117,8 +158,14 @@ def _pad(data: bytes, size: int) -> bytes:
 
 
 class Simulation:
-    def __init__(self, car_count: int = 6, player_index: int = 3, seed: int = 1) -> None:
+    def __init__(self, car_count: int = 6, player_index: int = 3, seed: int = 1,
+                 handling: str = "neutral") -> None:
         self.rng = random.Random(seed)
+        self.handling = HANDLING_PROFILES[handling]
+        self.handling_rng = random.Random(seed + 1)   # separate, so lap times don't change
+        self._was_braking = False
+        self._was_exiting = False
+        self._front_lock_until = self._rear_lock_until = self._spin_until = -1.0
         self.player_index = player_index
         self.uid = self.rng.getrandbits(63)
         self.cars = [SimCar(i, pace=1.0 - 0.006 * i + self.rng.uniform(-0.002, 0.002))
@@ -175,13 +222,70 @@ class Simulation:
                 body += b"\x00" * CAR_TELEMETRY_STRUCT.size
                 continue
             c = self.cars[i]
-            throttle, brake = (0.0, 1.0) if c.braking else (1.0, 0.0)
+            throttle, brake, steer = self.pedals(c)
             gear = max(1, min(8, int(c.speed_kph / 40) + 1))
+            front_t, rear_t = self.handling.front_surface_c, self.handling.rear_surface_c
             body += CAR_TELEMETRY_STRUCT.pack(
-                int(c.speed_kph), throttle, 0.0, brake, 0, gear, 6000 + int(c.speed_kph * 30) % 6000,
-                0, 0, 0, 400, 400, 500, 500, 90, 90, 95, 95, 100, 100, 100, 100, 105,
+                int(c.speed_kph), throttle, steer, brake, 0, gear, 6000 + int(c.speed_kph * 30) % 6000,
+                0, 0, 0, 400, 400, 500, 500, rear_t, rear_t, front_t, front_t, 100, 100, 100, 100, 105,
                 23.0, 23.0, 26.0, 26.0, 0, 0, 0, 0)
         return self._h(PacketId.CAR_TELEMETRY) + body + TELEMETRY_TRAILER.pack(0, 255, 0)
+
+    @staticmethod
+    def pedals(car: SimCar) -> Tuple[float, float, float]:
+        """(throttle 0-1, brake 0-1, steer -1..1) at the car's point on the lap."""
+        offset = corner_offset_m(car.lap_distance_m)
+        in_corner = abs(offset) <= CORNER_ZONE_M
+        steer = 0.35 if in_corner else 0.0
+        if car.braking:
+            return 0.0, 1.0, steer
+        if in_corner and abs(offset) <= APEX_ZONE_M:
+            return 0.3, 0.0, steer       # coasting through the apex
+        return 1.0, 0.0, steer
+
+    def motion_ex_packet(self) -> bytes:
+        """Player car only, like the game: slip ratios and slip angles from the profile."""
+        car = self.cars[self.player_index] if self.player_index < len(self.cars) else self.cars[0]
+        profile, now = self.handling, self.session_time
+        throttle, brake, steer = self.pedals(car)
+        braking, exiting = brake > 0, steer > 0 and throttle >= 1.0
+        if braking and not self._was_braking:          # start of a braking zone
+            if self.handling_rng.random() < profile.front_lock_chance:
+                self._front_lock_until = now + 0.25
+            if self.handling_rng.random() < profile.rear_lock_chance:
+                self._rear_lock_until = now + 0.25
+        if exiting and not self._was_exiting:          # start of a corner exit
+            if self.handling_rng.random() < profile.spin_chance:
+                self._spin_until = now + 0.3
+        self._was_braking, self._was_exiting = braking, exiting
+
+        front_ratio = -0.6 if braking and now < self._front_lock_until else -0.03 * brake
+        rear_ratio = -0.6 if braking and now < self._rear_lock_until else -0.02 * brake
+        if not braking:
+            rear_ratio = 0.45 if now < self._spin_until else 0.04 * throttle
+        if steer:
+            phase = profile.entry_balance_deg if braking else (
+                profile.exit_balance_deg if throttle >= 0.5 else profile.mid_balance_deg)
+            front_angle = math.radians(3.0 + phase / 2)
+            rear_angle = math.radians(3.0 - phase / 2)
+        else:
+            front_angle = rear_angle = math.radians(0.2)
+        wheel_speed = car.speed_kph / 3.6
+        values = ([0.0] * 12                                      # suspension pos/vel/acc
+                  + [wheel_speed] * 4                             # wheel speed
+                  + [rear_ratio, rear_ratio, front_ratio, front_ratio]
+                  + [rear_angle, rear_angle, front_angle, front_angle]
+                  + [0.0] * 8                                     # lateral/longitudinal force
+                  + [0.3, 0.0, 0.0, wheel_speed] + [0.0] * 7)     # COG, velocities, wheels angle
+        return self._h(PacketId.MOTION_EX) + _pad(MOTION_EX_STRUCT.pack(*values),
+                                                  MOTION_EX_SIZE - HEADER_STRUCT.size)
+
+    def car_setups_packet(self) -> bytes:
+        body = b""
+        for i in range(CARS_IN_PACKET):
+            body += CAR_SETUP_STRUCT.pack(*DEFAULT_SETUP) if i < len(self.cars) \
+                else b"\x00" * CAR_SETUP_STRUCT.size
+        return self._h(PacketId.CAR_SETUPS) + body + SETUPS_TRAILER.pack(0.0)
 
     def car_status_packet(self) -> bytes:
         entry = _pad(CAR_STATUS_STRUCT.pack(0, 0, 1, 56, 0, 50.0, 110.0, 20.0, 13000, 4000, 8,
@@ -191,7 +295,9 @@ class Simulation:
     def car_damage_packet(self) -> bytes:
         player = self.cars[self.player_index] if self.player_index < len(self.cars) else self.cars[0]
         wear = 2.0 + player.total_distance_m / TRACK_LENGTH_M * 1.6
-        entry = _pad(CAR_DAMAGE_STRUCT.pack(wear * 0.9, wear, wear * 0.8, wear * 0.85, 0, 0, 0, 0),
+        rear = self.handling.rear_wear_factor
+        entry = _pad(CAR_DAMAGE_STRUCT.pack(wear * 0.9 * rear, wear * rear, wear * 0.8, wear * 0.85,
+                                            0, 0, 0, 0),
                      CAR_DAMAGE_ENTRY_SIZE)
         return self._h(PacketId.CAR_DAMAGE) + entry * CARS_IN_PACKET
 
@@ -215,9 +321,11 @@ class Simulation:
                 car.step(dt, self.rng)
             self.frame += 1
             self.session_time += dt
-            out = [self.lap_data_packet(), self.car_telemetry_packet()]
+            out = [self.lap_data_packet(), self.car_telemetry_packet(), self.motion_ex_packet()]
             if self.frame % TICK_HZ == 1:
                 out.append(self.session_packet())
+            if self.frame % (TICK_HZ // 2) == 1:
+                out.append(self.car_setups_packet())
             if self.frame % (TICK_HZ * 5) == 1:
                 out.append(self.participants_packet())
             if self.frame % 30 == 0:
@@ -235,9 +343,11 @@ def main() -> None:
     parser.add_argument("--cars", type=int, default=6)
     parser.add_argument("--laps", type=int, default=10)
     parser.add_argument("--speed", type=float, default=1.0, help="time multiplier (2 = twice as fast)")
+    parser.add_argument("--handling", choices=list(HANDLING_PROFILES), default="neutral",
+                        help="a handling problem for your car, for trying the setup assistant")
     args = parser.parse_args()
 
-    simulation = Simulation(car_count=max(2, min(CARS_IN_PACKET, args.cars)))
+    simulation = Simulation(car_count=max(2, min(CARS_IN_PACKET, args.cars)), handling=args.handling)
     udp = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     print(f"Sending a simulated session to {args.host}:{args.port} "
           f"({len(simulation.cars)} cars, {args.laps} laps, x{args.speed}). Ctrl+C to stop.")
