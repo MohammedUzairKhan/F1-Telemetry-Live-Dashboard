@@ -11,11 +11,12 @@ from typing import Optional, Tuple
 
 from packets import (
     CarDamageData, CarDamagePacket, CarStatusData, CarStatusPacket,
-    CarTelemetryData, CarTelemetryPacket,
-    LapData, LapDataPacket, PacketHeader, ParticipantsPacket, SessionPacket, TimeTrialPacket,
+    CarSetupData, CarSetupsPacket, CarTelemetryData, CarTelemetryPacket,
+    LapData, MotionExPacket, LapDataPacket, PacketHeader, ParticipantsPacket, SessionPacket, TimeTrialPacket,
 )
 from comparison import ComparisonSettings
 from recorder import DataRecorder
+from setup_assistant import SetupAdvice, SetupAssistant, build_advice
 from trackers import FieldLapTracker, LapHistory, TyreStintTracker
 
 
@@ -78,6 +79,9 @@ class TelemetryState:
     # What the lap comparison is set to (see comparison.py). Kept across sessions.
     comparison: ComparisonSettings = field(default_factory=ComparisonSettings)
 
+    # Setup assistant: the chosen goal and the handling measurements (see setup_assistant.py).
+    setup_assistant: SetupAssistant = field(default_factory=SetupAssistant)
+
     # Every recorded value, stored in arrays for plotting / CSV export (see recorder.py).
     # Deliberately NOT cleared when a new session starts.
     recorder: DataRecorder = field(default_factory=DataRecorder)
@@ -91,6 +95,8 @@ class TelemetryState:
     latest_car_damage_packet: Optional[CarDamagePacket] = None
     latest_car_telemetry_packet: Optional[CarTelemetryPacket] = None
     latest_participants_packet: Optional[ParticipantsPacket] = None
+    latest_car_setups_packet: Optional[CarSetupsPacket] = None
+    latest_motion_ex_packet: Optional[MotionExPacket] = None
 
     current_session_uid: Optional[int] = None
     furthest_lap_distance_m: float = 0.0  # fallback if track length is unknown
@@ -119,6 +125,12 @@ class TelemetryState:
         if self.latest_car_telemetry_packet is None:
             return None
         return self.latest_car_telemetry_packet.player
+
+    @property
+    def player_car_setup(self) -> Optional[CarSetupData]:
+        if self.latest_car_setups_packet is None:
+            return None
+        return self.latest_car_setups_packet.player
 
     # ---- derived values ----------------------------------------------------
     @property
@@ -161,8 +173,17 @@ class TelemetryState:
             laps_driven=laps_driven,
         )
 
+    def setup_advice(self) -> SetupAdvice:
+        """Setup suggestions for the chosen goal, from the last few laps of driving."""
+        projection = self.tyre_tracker.projection
+        wear_per_lap = projection.wear_per_lap_percent.display_order() if projection else None
+        return build_advice(self.setup_assistant.goal, self.setup_assistant.tracker,
+                            self.player_car_setup, self.track_length_m or self.furthest_lap_distance_m,
+                            wear_per_lap)
+
     def reset_for_new_session(self) -> None:
         self.lap_history.reset()
+        self.setup_assistant.reset()
         self.tyre_tracker.reset()
         self.all_cars.reset()
         self.comparison.compared_lap = None
@@ -177,3 +198,5 @@ class TelemetryState:
         self.latest_car_damage_packet = None
         self.latest_car_telemetry_packet = None
         self.latest_participants_packet = None
+        self.latest_car_setups_packet = None
+        self.latest_motion_ex_packet = None

@@ -9,8 +9,8 @@ import struct
 from typing import Callable, Dict
 
 from packets import (
-    DECODERS, CarDamagePacket, CarStatusPacket, CarTelemetryPacket, LapDataPacket,
-    PacketId, ParticipantsPacket, SessionHistoryPacket, SessionPacket, TimeTrialPacket,
+    DECODERS, CarDamagePacket, CarSetupsPacket, CarStatusPacket, CarTelemetryPacket, LapDataPacket,
+    MotionExPacket, PacketId, ParticipantsPacket, SessionHistoryPacket, SessionPacket, TimeTrialPacket,
     decode_header,
 )
 from state import TelemetryState
@@ -77,6 +77,21 @@ def handle_car_telemetry_packet(state: TelemetryState, packet: CarTelemetryPacke
     state.latest_car_telemetry_packet = packet
     # Car Telemetry is the fastest packet, so it sets the recording rate: one row each time.
     state.recorder.record_row(state)
+
+
+@register_handler(PacketId.CAR_SETUPS)
+def handle_car_setups_packet(state: TelemetryState, packet: CarSetupsPacket) -> None:
+    state.latest_car_setups_packet = packet
+    # A changed setup means earlier handling data no longer applies: measure afresh.
+    state.setup_assistant.tracker.note_setup(packet.player)
+
+
+@register_handler(PacketId.MOTION_EX)
+def handle_motion_ex_packet(state: TelemetryState, packet: MotionExPacket) -> None:
+    state.latest_motion_ex_packet = packet
+    state.setup_assistant.tracker.update(
+        packet.header.session_time_s, packet.data,
+        state.player_car_telemetry, state.player_lap_data)
 
 
 # --------------------------------------------------------------------------
