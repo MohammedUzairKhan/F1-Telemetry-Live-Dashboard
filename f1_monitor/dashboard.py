@@ -1,4 +1,4 @@
-"""Local web dashboard: lap comparison, other drivers, and live tyre telemetry."""
+"""Local web dashboard: lap comparison, other drivers, setup assistant, and live tyre telemetry."""
 import json
 import math
 import os
@@ -9,6 +9,7 @@ from urllib.parse import urlsplit
 
 import comparison
 from formatting import format_ms
+from setup_assistant import GOAL_DESCRIPTIONS, GOALS
 from state import TelemetryState
 from trackers import LapRecord
 
@@ -50,6 +51,13 @@ PAGE = r"""<!doctype html>
     tr.pick { cursor: pointer; } tr.pick:hover { background: #222a33; }
     tr.me td { color: #54a8ff; } tr.picked td { color: #ffae57; }
     .table-wrap { overflow-x: auto; }
+    .goals { display: flex; flex-wrap: wrap; gap: 6px; }
+    .goals button.active { background: #54a8ff; border-color: #54a8ff; color: #0b1016; font-weight: 600; }
+    .stat-row { display: flex; flex-wrap: wrap; gap: 6px 22px; margin: 10px 0 4px; font-size: 13px; font-variant-numeric: tabular-nums; }
+    .stat-row b { color: #e8edf2; font-weight: 600; }
+    #setup-found { margin: 6px 0 8px 18px; padding: 0; font-size: 13px; color: #c5cdd5; }
+    #setup-table td:nth-child(5), #setup-table th:nth-child(5) { text-align: left; white-space: normal; min-width: 260px; }
+    #setup-table td.why { color: #91a0ad; }
     .two-col { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
     @media (max-width: 900px) { .two-col { grid-template-columns: 1fr; } }
     @media (max-width: 700px) { body { padding: 8px; } canvas { height: 210px; } #live-delta { font-size: 30px; } }
@@ -97,6 +105,16 @@ PAGE = r"""<!doctype html>
     <section class="chart"><canvas id="rival-speed"></canvas></section>
     <section class="chart"><canvas id="rival-delta"></canvas></section>
     <section class="card"><div class="table-wrap"><table id="drivers"></table></div></section>
+
+    <h2>Setup assistant</h2>
+    <section class="card">
+      <div class="goals" id="setup-goals"></div>
+      <div id="setup-goal-text" class="muted" style="margin-top:8px"></div>
+      <div id="setup-stats" class="stat-row muted"></div>
+      <div id="setup-message" class="muted"></div>
+      <ul id="setup-found"></ul>
+      <div class="table-wrap"><table id="setup-table"></table></div>
+    </section>
 
     <h2>Tyres <span class="muted">(horizontal axis: race distance, km)</span></h2>
     <section class="chart"><canvas id="surface"></canvas></section>
@@ -319,6 +337,61 @@ function fillSelect(id, options, value) {
   select.value = value;
 }
 
+async function setGoal(goal) {
+  try {
+    const response = await fetch("/api/setup", {
+      method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({goal})
+    });
+    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+  } catch (error) {
+    document.getElementById("setup-message").textContent = `Could not change the goal: ${error.message}`;
+  }
+  refreshSetup();
+}
+
+function balanceText(value) {
+  if (value === null || value === undefined) return "--";
+  if (Math.abs(value) < 0.3) return "neutral";
+  return `${value > 0 ? "understeer" : "oversteer"} ${Math.abs(value).toFixed(1)}°`;
+}
+
+function renderSetup(data) {
+  const goals = document.getElementById("setup-goals");
+  const goalsHtml = data.goals.map(g =>
+    `<button type="button" data-goal="${esc(g.key)}" class="${g.key === data.goal ? "active" : ""}">${esc(g.name)}</button>`).join("");
+  if (goals.dataset.html !== goalsHtml) { goals.innerHTML = goalsHtml; goals.dataset.html = goalsHtml; }
+  document.getElementById("setup-goal-text").textContent = data.goal_description;
+  document.getElementById("setup-message").textContent = data.message;
+  const st = data.stats || {};
+  const flat = st.full_throttle_share;
+  document.getElementById("setup-stats").innerHTML = data.stats && Object.keys(st).length ?
+    `<span>Lock-ups front/rear <b>${st.front_lockups}/${st.rear_lockups}</b></span>` +
+    `<span>Wheelspin <b>${st.wheelspins}</b></span>` +
+    `<span>Entry <b>${balanceText(st.entry_balance_deg)}</b></span>` +
+    `<span>Mid <b>${balanceText(st.mid_balance_deg)}</b></span>` +
+    `<span>Exit <b>${balanceText(st.exit_balance_deg)}</b></span>` +
+    `<span>Flat out <b>${flat == null ? "--" : Math.round(flat * 100) + "%"}</b></span>` +
+    `<span>Laps analysed <b>${data.laps_covered.toFixed(1)}</b></span>` : "";
+  document.getElementById("setup-found").innerHTML =
+    data.symptoms.map(s => `<li>${esc(s.description)}</li>`).join("");
+  const table = document.getElementById("setup-table");
+  if (!data.suggestions.length) { table.innerHTML = ""; return; }
+  table.innerHTML = `<tr><th>Setting</th><th>Now</th><th>Try</th><th>Change</th><th>Why</th></tr>` +
+    data.suggestions.map(s => `<tr><td>${esc(s.label)}</td><td>${esc(s.current_text)}</td>` +
+      `<td>${s.at_limit ? "at limit" : esc(s.suggested_text)}</td><td>${esc(s.delta_text)}</td>` +
+      `<td class="why">${esc(s.effect)}${s.effect ? ". " : ""}Because: ${esc(s.reasons.join("; "))}</td></tr>`).join("");
+}
+
+async function refreshSetup() {
+  try {
+    const response = await fetch("/api/setup", { cache: "no-store" });
+    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+    renderSetup(await response.json());
+  } catch (error) {
+    document.getElementById("setup-message").textContent = `Dashboard connection error: ${error.message}`;
+  }
+}
+
 async function sendCompare(body) {
   try {
     const response = await fetch("/api/compare", {
@@ -455,10 +528,17 @@ document.getElementById("drivers").addEventListener("click", e => {
   if (row) sendCompare({action: "set_rival", car_index: Number(row.dataset.car)});
 });
 
+document.getElementById("setup-goals").addEventListener("click", e => {
+  const button = e.target.closest("button[data-goal]");
+  if (button) setGoal(button.dataset.goal);
+});
+
 window.addEventListener("resize", () => { refresh(); if (lastCompare) renderCompare(lastCompare); });
 refresh();
 refreshCompare();
+refreshSetup();
 setInterval(refresh, 1000);
+setInterval(refreshSetup, 1000);
 setInterval(refreshCompare, 500);
 </script>
 </body>
@@ -653,6 +733,37 @@ def _compare_data(state: TelemetryState) -> Dict[str, object]:
     }
 
 
+# --------------------------------------------------------------------------
+# Setup assistant API: GET /api/setup for the advice, POST /api/setup {"goal": ...}
+# --------------------------------------------------------------------------
+def _setup_data(state: TelemetryState) -> Dict[str, object]:
+    advice = state.setup_advice()
+    suggestions = []
+    for s in advice.suggestions:
+        p = s.parameter
+        suggestions.append({
+            "key": p.key, "label": p.label, "clicks": s.clicks, "at_limit": s.at_limit,
+            "current": s.current, "suggested": s.suggested,
+            "current_text": p.format(s.current) if s.current is not None else "--",
+            "suggested_text": p.format(s.suggested) if s.suggested is not None else "--",
+            "delta_text": f"{s.clicks * p.step:+.{p.decimals}f}{p.unit}",
+            "effect": s.effect, "reasons": s.reasons,
+        })
+    stats = {k: (round(v, 3) if isinstance(v, float) else v) for k, v in advice.stats.items()}
+    return {
+        "goal": advice.goal,
+        "goal_description": GOAL_DESCRIPTIONS[advice.goal],
+        "goals": [{"key": key, "name": name} for key, name in GOALS.items()],
+        "ready": advice.ready,
+        "message": advice.message,
+        "laps_covered": round(advice.laps_covered, 2),
+        "stats": stats,
+        "symptoms": [{"key": s.key, "severity": round(s.severity, 2), "description": s.description}
+                     for s in advice.symptoms],
+        "suggestions": suggestions,
+    }
+
+
 def _apply_compare_action(state: TelemetryState, request: Dict[str, object]) -> None:
     """Change the comparison settings. Raises ValueError for a request that makes no sense."""
     action = request.get("action")
@@ -698,13 +809,18 @@ def start_dashboard(
                 with data_lock:
                     body = json.dumps(_compare_data(state)).encode("utf-8")
                 content_type = "application/json; charset=utf-8"
+            elif path == "/api/setup":
+                with data_lock:
+                    body = json.dumps(_setup_data(state)).encode("utf-8")
+                content_type = "application/json; charset=utf-8"
             else:
                 self.send_error(404, "Not found")
                 return
             self._send(body, content_type)
 
         def do_POST(self) -> None:
-            if urlsplit(self.path).path != "/api/compare":
+            path = urlsplit(self.path).path
+            if path not in ("/api/compare", "/api/setup"):
                 self.send_error(404, "Not found")
                 return
             # Requiring JSON means another website can't post here from your browser
@@ -716,8 +832,12 @@ def start_dashboard(
             try:
                 request = json.loads(self.rfile.read(min(length, 10_000)) or b"{}")
                 with data_lock:
-                    _apply_compare_action(state, request)
-                    settings = state.comparison.to_dict()
+                    if path == "/api/setup":
+                        state.setup_assistant.set_goal(str(request.get("goal")))
+                        settings = {"goal": state.setup_assistant.goal}
+                    else:
+                        _apply_compare_action(state, request)
+                        settings = state.comparison.to_dict()
             except (ValueError, TypeError, OSError) as error:
                 self.send_error(400, str(error))
                 return
