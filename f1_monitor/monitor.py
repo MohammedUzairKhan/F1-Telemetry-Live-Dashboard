@@ -1,7 +1,7 @@
 """F1 25 UDP telemetry monitor. Run this file.
 
-    python monitor.py              # listen on 0.0.0.0:20777
-    python monitor.py --port 20778
+    python monitor.py              # listen on 0.0.0.0:20778
+    python monitor.py --port 20779
     python monitor.py --show live setup   # panel groups: live, compare, setup, processed, raw
     python monitor.py --reference references/lap.json   # or a session CSV, e.g. file.csv:7
     python monitor.py --list-laps sessions/file.csv
@@ -163,7 +163,7 @@ def list_laps(path: str) -> None:
 
 def main() -> None:
     parser = argparse.ArgumentParser()
-    parser.add_argument("--port", type=int, default=20777)
+    parser.add_argument("--port", type=int, default=20778)
     parser.add_argument("--bind", default="0.0.0.0")
     parser.add_argument(
         "--show", nargs="+", choices=list(PANEL_GROUPS), default=list(PANEL_GROUPS),

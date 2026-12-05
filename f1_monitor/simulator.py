@@ -5,7 +5,7 @@ Telemetry, Car Status, Car Damage, Session History, Car Setups, Motion Ex) for a
 cars lapping a made-up track roughly the size of the Red Bull Ring, or a rough sketch of
 Melbourne (see sim_tracks.py). Run the monitor, then in another window:
 
-    python simulator.py                  # 6 cars, real time, to 127.0.0.1:20777
+    python simulator.py                  # 6 cars, real time, to 127.0.0.1:20778
     python simulator.py --speed 4        # four times faster
     python simulator.py --cars 10 --laps 5
     python simulator.py --handling lockups   # give your car a problem for the setup assistant
@@ -342,7 +342,7 @@ class Simulation:
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     parser.add_argument("--host", default="127.0.0.1")
-    parser.add_argument("--port", type=int, default=20777)
+    parser.add_argument("--port", type=int, default=20778)
     parser.add_argument("--cars", type=int, default=6)
     parser.add_argument("--laps", type=int, default=10)
     parser.add_argument("--speed", type=float, default=1.0, help="time multiplier (2 = twice as fast)")

@@ -66,7 +66,7 @@ class RunAppTest(unittest.TestCase):
         refused = OSError(10048, "Only one usage of each socket address is normally permitted")
         with mock.patch.object(app, "open_udp_socket", side_effect=refused):
             with self.assertRaisesRegex(RuntimeError, "Another program is using that port"):
-                app.run_app(udp_port=20777, show=lambda url: None)
+                app.run_app(udp_port=20778, show=lambda url: None)
 
     def test_busy_dashboard_port_falls_back_to_a_free_one(self):
         with socket.socket() as busy:

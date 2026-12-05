@@ -10,7 +10,7 @@ In F1 25, go to **Settings → Telemetry Settings** and set:
 
 - UDP Telemetry: **On**
 - UDP IP Address: the IP of the PC running this monitor (`127.0.0.1` if it's the same machine)
-- UDP Port: **20777** (or match `--port`)
+- UDP Port: **20778** (or match `--port`). The default used to be 20777; it moved to 20778 because other telemetry apps often hold 20777.
 
 ## Desktop app
 
@@ -26,7 +26,7 @@ The window is a native window if pywebview is installed (`pip install pywebview`
 ```bash
 python app.py                      # same as double-clicking F1 Monitor.pyw, but with a console
 python app.py --window browser     # force the Edge/Chrome app window
-python app.py --port 20778 --reference references/my_lap.json
+python app.py --port 20779 --reference references/my_lap.json
 ```
 
 The terminal display (`monitor.py`) works as before.
@@ -43,7 +43,7 @@ Then open <http://127.0.0.1:8765> in a browser for the live dashboard.
 Options:
 
 ```bash
-python monitor.py --port 20778            # listen on a different UDP port
+python monitor.py --port 20779            # listen on a different UDP port
 python monitor.py --show live setup       # panel groups: live, compare, setup, processed, raw
 python monitor.py --output-dir my_data    # where the CSV is saved (default: sessions)
 python monitor.py --no-dashboard          # terminal display only

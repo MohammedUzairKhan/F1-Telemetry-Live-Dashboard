@@ -2,7 +2,7 @@
 
     python app.py                 # or double-click "F1 Monitor.pyw", or the built .exe
     python app.py --window browser   # use an Edge/Chrome app window even if pywebview is installed
-    python app.py --port 20778
+    python app.py --port 20779
 
 It listens for the game's telemetry exactly like monitor.py and shows the same dashboard,
 but in a window of its own. Close the window to stop: the session is then saved to
@@ -161,7 +161,7 @@ def show_dashboard(url: str, window: str) -> None:
 # ---------------------------------------------------------------- the app
 
 def run_app(
-    udp_port: int = 20777,
+    udp_port: int = 20778,
     bind: str = "0.0.0.0",
     dashboard_port: int = DEFAULT_DASHBOARD_PORT,
     output_dir: str = "sessions",
@@ -178,7 +178,7 @@ def run_app(
             f"Couldn't listen for telemetry on UDP port {udp_port}: {error}\n\n"
             "Another program is using that port: F1 Monitor or monitor.py, or another "
             "telemetry app. Close it, or set a different UDP port in the game and start "
-            "F1 Monitor with --port (e.g. --port 20778).") from error
+            "F1 Monitor with --port (e.g. --port 20779).") from error
 
     state = TelemetryState()
     if reference:
@@ -210,7 +210,7 @@ def run_app(
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="F1 25 telemetry dashboard in its own window.")
-    parser.add_argument("--port", type=int, default=20777, help="UDP telemetry port (default: 20777)")
+    parser.add_argument("--port", type=int, default=20778, help="UDP telemetry port (default: 20778)")
     parser.add_argument("--bind", default="0.0.0.0")
     parser.add_argument("--dashboard-port", type=int, default=DEFAULT_DASHBOARD_PORT,
                         help="local port for the dashboard (default: 8765, or any free one)")
