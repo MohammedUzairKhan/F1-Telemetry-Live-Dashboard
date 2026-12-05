@@ -7,6 +7,8 @@
     python monitor.py --list-laps sessions/file.csv
     python monitor.py --output-dir my_data   # folder the CSV is saved in (default: sessions)
 
+For the dashboard in its own window without a terminal, run app.py (or F1 Monitor.pyw).
+
 Keys (Windows): [ ] pick a driver, r change reference, , . pick the compared lap,
 0 back to the live lap, s save a reference lap, g change the setup assistant's goal.
 
@@ -15,6 +17,7 @@ terminal window instead of pressing Ctrl+C loses the recording.)
 
 Layout:
     monitor.py    socket loop and CSV export on exit (this file)
+    app.py        the same in a desktop window, no terminal
     ingest.py     decode a datagram and update the state
     state.py      everything remembered about the game
     trackers.py   things worked out over time (lap history, tyre projection, every car's laps)
@@ -35,6 +38,7 @@ import os
 import socket
 import threading
 import time
+from typing import Callable, List, Optional
 
 import comparison
 from dashboard import start_dashboard
@@ -64,17 +68,24 @@ def draw(lines) -> None:
     print(text, end="", flush=True)
 
 
-def export_recording(state: TelemetryState, output_path: str) -> None:
+def export_recording(state: TelemetryState, output_path: str) -> List[str]:
+    """Save the recording and print (and return) what was saved where."""
+    messages = []
     recorder = state.recorder
     if recorder.row_count == 0:
-        print("Nothing recorded (no Car Telemetry packets arrived), so no CSV was written.")
-        return
-    rows = recorder.export_csv(output_path)
-    print(f"Saved {rows} rows x {len(recorder.column_names)} columns to {os.path.abspath(output_path)}")
-    laps_path = output_path[:-4] + "_laps.csv"
-    lap_rows = export_laps_csv(state, laps_path)
-    if lap_rows:
-        print(f"Saved {lap_rows} laps (every driver, with sector times) to {os.path.abspath(laps_path)}")
+        messages.append("Nothing recorded (no Car Telemetry packets arrived), so no CSV was written.")
+    else:
+        rows = recorder.export_csv(output_path)
+        messages.append(f"Saved {rows} rows x {len(recorder.column_names)} columns to "
+                        f"{os.path.abspath(output_path)}")
+        laps_path = output_path[:-4] + "_laps.csv"
+        lap_rows = export_laps_csv(state, laps_path)
+        if lap_rows:
+            messages.append(f"Saved {lap_rows} laps (every driver, with sector times) to "
+                            f"{os.path.abspath(laps_path)}")
+    for message in messages:
+        print(message)
+    return messages
 
 
 # Terminal keys for the comparison and setup panels. The dashboard changes the same settings.
@@ -101,6 +112,40 @@ def handle_keys(state: TelemetryState) -> None:
         action = KEY_ACTIONS.get(key.lower())
         if action is not None:
             action(state)
+
+
+def open_udp_socket(bind: str, port: int) -> socket.socket:
+    udp_socket = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    udp_socket.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    udp_socket.bind((bind, port))
+    udp_socket.settimeout(SOCKET_TIMEOUT_S)
+    return udp_socket
+
+
+def receive_loop(
+    state: TelemetryState,
+    udp_socket: socket.socket,
+    data_lock: threading.Lock,
+    stop_event: Optional[threading.Event] = None,
+    on_tick: Optional[Callable[[float], None]] = None,
+) -> None:
+    """Read telemetry until stop_event is set (or forever). on_tick runs after every read."""
+    while stop_event is None or not stop_event.is_set():
+        now = time.time()
+        try:
+            datagram, address = udp_socket.recvfrom(4096)
+            with data_lock:
+                ingest_datagram(state, datagram, address, now)
+        except socket.timeout:
+            pass
+        with data_lock:
+            state.connection.update_rate(now)
+        if on_tick is not None:
+            on_tick(now)
+
+
+def default_session_path(output_dir: str) -> str:
+    return os.path.join(output_dir, time.strftime("f1_session_%Y%m%d_%H%M%S.csv"))
 
 
 def list_laps(path: str) -> None:
@@ -148,15 +193,11 @@ def main() -> None:
         list_laps(args.list_laps)
         return
 
-    output_path = os.path.join(
-        args.output_dir, time.strftime("f1_session_%Y%m%d_%H%M%S.csv"))
+    output_path = default_session_path(args.output_dir)
 
     os.system("")  # switches on ANSI escape codes in the Windows console
 
-    udp_socket = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-    udp_socket.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-    udp_socket.bind((args.bind, args.port))
-    udp_socket.settimeout(SOCKET_TIMEOUT_S)
+    udp_socket = open_udp_socket(args.bind, args.port)
 
     state = TelemetryState()
     if args.reference:
@@ -173,27 +214,20 @@ def main() -> None:
     print(CLEAR_SCREEN, end="")
     last_draw_time = 0.0
 
+    def terminal_tick(now: float) -> None:
+        nonlocal last_draw_time
+        with data_lock:
+            handle_keys(state)
+        if now - last_draw_time >= SCREEN_REFRESH_INTERVAL_S:
+            last_draw_time = now
+            with data_lock:  # the dashboard can change the comparison settings
+                lines = render_screen(state, now, args.show)
+            if dashboard_url is not None:
+                lines.append(f"Live dashboard: {dashboard_url}")
+            draw(lines)
+
     try:
-        while True:
-            now = time.time()
-            try:
-                datagram, address = udp_socket.recvfrom(4096)
-                with data_lock:
-                    ingest_datagram(state, datagram, address, now)
-            except socket.timeout:
-                pass
-
-            with data_lock:
-                state.connection.update_rate(now)
-                handle_keys(state)
-
-            if now - last_draw_time >= SCREEN_REFRESH_INTERVAL_S:
-                last_draw_time = now
-                with data_lock:  # the dashboard can change the comparison settings
-                    lines = render_screen(state, now, args.show)
-                if dashboard_url is not None:
-                    lines.append(f"Live dashboard: {dashboard_url}")
-                draw(lines)
+        receive_loop(state, udp_socket, data_lock, on_tick=terminal_tick)
     except KeyboardInterrupt:
         pass
     finally:
