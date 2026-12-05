@@ -31,6 +31,10 @@ python app.py --port 20779 --reference references/my_lap.json
 
 The terminal display (`monitor.py`) works as before.
 
+### Dashboard screens
+
+The dashboard is split into screens, one per feature, picked in the pane on the right: **Track map**, **Lap comparison**, **Other drivers**, **Setup assistant** and **Tyres**. The pane also shows the live delta, so it's visible on every screen. The dashboard remembers the last screen you used, and each screen has its own address (for example <http://127.0.0.1:8765/#tyres>).
+
 ## Running in the terminal
 
 ```bash
@@ -58,7 +62,7 @@ The terminal display uses ANSI codes, so use Windows Terminal or the Windows 10+
 
 ## Track map (Melbourne)
 
-At **Melbourne (Albert Park)** the dashboard opens with a live map of the track, built from the telemetry while you drive. Nothing about the circuit is hard-coded:
+At **Melbourne (Albert Park)** the dashboard's **Track map** screen shows a live map of the track, built from the telemetry while you drive. Nothing about the circuit is hard-coded:
 
 - **Outline**: every car's position from the Motion packet, placed by its lap distance. With other cars on track it fills in within a lap.
 - **Sectors**: where your car's `sector` field in Lap Data changes from S1 to S2 and S2 to S3. The line is coloured by sector, with the start line and both sector lines marked.
@@ -85,7 +89,7 @@ Saved reference laps are JSON files in `references/` (not tracked by git). Save 
 
 The monitor decodes the Participants packet (driver names and teams), the Lap Data and Car Telemetry entries of **every** car, and the Session History packet (every car's lap and sector times, including laps before the monitor started). The drivers table shows each driver's position, last lap, best lap and best sectors.
 
-Pick a driver (dashboard dropdown, click a row in the drivers table, or `[` / `]` in the terminal) and you get:
+Pick a driver (the dropdown on the **Other drivers** or **Lap comparison** screen, click a row in the drivers table, or `[` / `]` in the terminal) and you get:
 
 - your best lap and best sectors against theirs, with the difference
 - a lap-by-lap table of your times against theirs, with sector differences
