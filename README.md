@@ -1,8 +1,8 @@
 # F1 Telemetry Live Dashboard
 
-A live telemetry monitor for **F1 25**. It listens for the game's UDP telemetry, shows it in the terminal and in a local web dashboard, and saves the whole session to a CSV file when you stop it.
+A live telemetry monitor for **F1 25**. It listens for the game's UDP telemetry, shows it in a desktop app window (or the terminal plus a local web dashboard), and saves the whole session to a CSV file when you stop it.
 
-Pure Python 3 standard library: nothing to install.
+Pure Python 3 standard library: nothing to install. (Building the optional `.exe` installs PyInstaller.)
 
 ## Setup in the game
 
@@ -12,7 +12,26 @@ In F1 25, go to **Settings → Telemetry Settings** and set:
 - UDP IP Address: the IP of the PC running this monitor (`127.0.0.1` if it's the same machine)
 - UDP Port: **20777** (or match `--port`)
 
-## Running
+## Desktop app
+
+The dashboard can run as an app in its own window, with no terminal and no browser tabs:
+
+- **Double-click `f1_monitor/F1 Monitor.pyw`** (needs Python on the PC), or
+- **Build an `.exe`**: double-click `f1_monitor/build_app.bat`. It installs PyInstaller (and pywebview) and builds `f1_monitor/dist/F1 Monitor.exe`, a single file you can pin to the taskbar or copy anywhere. Python is not needed to run the `.exe`, only to build it.
+
+**Close the window to stop.** The session is then saved, as with Ctrl+C in the terminal, to a `sessions` folder next to the app (next to the `.exe` when built), and a message says where. It is saved even if the window crashes.
+
+The window is a native window if pywebview is installed (`pip install pywebview`), otherwise Microsoft Edge (or Chrome) in app mode: a plain window with no tabs or address bar, using its own profile so your normal browser isn't touched. If neither works, the dashboard opens in your default browser and a small "Press OK to stop and save" box ends the session.
+
+```bash
+python app.py                      # same as double-clicking F1 Monitor.pyw, but with a console
+python app.py --window browser     # force the Edge/Chrome app window
+python app.py --port 20778 --reference references/my_lap.json
+```
+
+The terminal display (`monitor.py`) works as before.
+
+## Running in the terminal
 
 ```bash
 cd f1_monitor
@@ -136,14 +155,16 @@ The simulated Melbourne is a rough sketch of Albert Park's shape (5,278 m, 14 co
 Tests (also driven by the simulator, plus the recordings in `sessions/` if present):
 
 ```bash
-python -m unittest test_comparison test_setup_assistant test_trackmap -v
+python -m unittest test_comparison test_setup_assistant test_trackmap test_app -v
 ```
 
 ## Layout
 
 | File | Purpose |
 | --- | --- |
-| `monitor.py` | Entry point: socket loop and CSV export on exit |
+| `app.py`, `F1 Monitor.pyw` | Desktop app: the dashboard in its own window; saves the session when it closes |
+| `build_app.bat` | Builds `dist/F1 Monitor.exe` with PyInstaller |
+| `monitor.py` | Terminal entry point: socket loop and CSV export on exit |
 | `ingest.py` | Decodes a datagram and updates the state |
 | `state.py` | Everything remembered about the game |
 | `trackers.py` | Things worked out over time (lap history, tyre wear projection, every car's laps and speed traces) |
@@ -156,7 +177,7 @@ python -m unittest test_comparison test_setup_assistant test_trackmap -v
 | `formatting.py` | Text helpers |
 | `simulator.py` | Sends a simulated session for testing without the game |
 | `sim_tracks.py` | The simulator's tracks (the made-up default and the Melbourne sketch) |
-| `test_comparison.py`, `test_setup_assistant.py`, `test_trackmap.py` | Tests |
+| `test_comparison.py`, `test_setup_assistant.py`, `test_trackmap.py`, `test_app.py` | Tests |
 | `packets/` | One decoder per packet type (header, motion, session, lap data, car telemetry, status, damage, time trial, participants, session history, car setups, motion ex) |
 
 Recorded sessions go in `sessions/` and saved reference laps in `references/`; neither is tracked by git.
