@@ -12,12 +12,14 @@ from typing import Optional, Tuple
 from packets import (
     CarDamageData, CarDamagePacket, CarStatusData, CarStatusPacket,
     CarSetupData, CarSetupsPacket, CarTelemetryData, CarTelemetryPacket,
-    LapData, MotionExPacket, LapDataPacket, PacketHeader, ParticipantsPacket, SessionPacket, TimeTrialPacket,
+    LapData, MotionExPacket, LapDataPacket, MotionPacket, PacketHeader, ParticipantsPacket, SessionPacket,
+    TimeTrialPacket,
 )
 from comparison import ComparisonSettings
 from recorder import DataRecorder
 from setup_assistant import SetupAdvice, SetupAssistant, build_advice
 from trackers import FieldLapTracker, LapHistory, TyreStintTracker
+from trackmap import TrackMap
 
 
 # --------------------------------------------------------------------------
@@ -75,6 +77,7 @@ class TelemetryState:
     lap_history: LapHistory = field(default_factory=LapHistory)
     tyre_tracker: TyreStintTracker = field(default_factory=TyreStintTracker)
     all_cars: FieldLapTracker = field(default_factory=FieldLapTracker)  # every car's laps and traces
+    track_map: TrackMap = field(default_factory=TrackMap)  # outline, sectors, corners (Melbourne)
 
     # What the lap comparison is set to (see comparison.py). Kept across sessions.
     comparison: ComparisonSettings = field(default_factory=ComparisonSettings)
@@ -97,6 +100,7 @@ class TelemetryState:
     latest_participants_packet: Optional[ParticipantsPacket] = None
     latest_car_setups_packet: Optional[CarSetupsPacket] = None
     latest_motion_ex_packet: Optional[MotionExPacket] = None
+    latest_motion_packet: Optional[MotionPacket] = None
 
     current_session_uid: Optional[int] = None
     furthest_lap_distance_m: float = 0.0  # fallback if track length is unknown
@@ -186,6 +190,7 @@ class TelemetryState:
         self.setup_assistant.reset()
         self.tyre_tracker.reset()
         self.all_cars.reset()
+        self.track_map.reset()
         self.comparison.compared_lap = None
         self.comparison.rival_car_index = None
         if self.comparison.reference_kind != "saved":
@@ -200,3 +205,4 @@ class TelemetryState:
         self.latest_participants_packet = None
         self.latest_car_setups_packet = None
         self.latest_motion_ex_packet = None
+        self.latest_motion_packet = None

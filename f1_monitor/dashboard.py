@@ -11,7 +11,8 @@ import comparison
 from formatting import format_ms
 from setup_assistant import GOAL_DESCRIPTIONS, GOALS
 from state import TelemetryState
-from trackers import LapRecord
+from trackers import ACTIVE_RESULT_STATUSES, LapRecord
+from trackmap import BIN_M, sector_of
 
 MAX_PLOT_POINTS = 5000
 WHEELS = ("fl", "fr", "rl", "rr")
@@ -60,6 +61,12 @@ PAGE = r"""<!doctype html>
     #setup-table td.why { color: #91a0ad; }
     .two-col { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
     @media (max-width: 900px) { .two-col { grid-template-columns: 1fr; } }
+    .map-layout { display: grid; grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); gap: 12px; align-items: start; }
+    @media (max-width: 900px) { .map-layout { grid-template-columns: 1fr; } }
+    #track-map { height: 520px; }
+    #corner-table th, #corner-table td { padding: 4px 6px; }
+    #map-live { font-size: 18px; font-weight: 600; margin: 2px 0 8px; }
+    .s1 { color: #ff6d79; } .s2 { color: #54a8ff; } .s3 { color: #ffd84d; }
     @media (max-width: 700px) { body { padding: 8px; } canvas { height: 210px; } #live-delta { font-size: 30px; } }
   </style>
 </head>
@@ -69,6 +76,16 @@ PAGE = r"""<!doctype html>
     <span id="status">Waiting for telemetry…</span>
   </header>
   <main>
+    <h2>Track map <span id="map-track" class="muted"></span></h2>
+    <div class="map-layout">
+      <section class="chart"><canvas id="track-map"></canvas></section>
+      <section class="card">
+        <div id="map-live">--</div>
+        <div id="map-note" class="muted"></div>
+        <div class="table-wrap"><table id="corner-table"></table></div>
+      </section>
+    </div>
+
     <h2>Lap comparison</h2>
     <section class="card">
       <div class="controls">
@@ -533,10 +550,180 @@ document.getElementById("setup-goals").addEventListener("click", e => {
   if (button) setGoal(button.dataset.goal);
 });
 
-window.addEventListener("resize", () => { refresh(); if (lastCompare) renderCompare(lastCompare); });
+
+// ---------------------------------------------------------------------------
+// Track map (Melbourne only)
+// ---------------------------------------------------------------------------
+const SECTOR_COLORS = ["#ff6d79", "#54a8ff", "#ffd84d"];
+let lastMap = null;
+
+function sectorIndex(distance, starts) {
+  if (starts[1] != null && distance >= starts[1]) return 2;
+  if (starts[0] != null && distance >= starts[0]) return 1;
+  return 0;
+}
+
+function drawTrackMap(canvas, data) {
+  const rect = canvas.getBoundingClientRect();
+  const scale = window.devicePixelRatio || 1;
+  const width = Math.max(1, Math.round(rect.width * scale));
+  const height = Math.max(1, Math.round(rect.height * scale));
+  if (canvas.width !== width || canvas.height !== height) { canvas.width = width; canvas.height = height; }
+  const ctx = canvas.getContext("2d");
+  ctx.setTransform(scale, 0, 0, scale, 0, 0);
+  const w = rect.width, h = rect.height;
+  ctx.clearRect(0, 0, w, h);
+  const pts = data.outline || [];
+  if (pts.length < 3) {
+    ctx.fillStyle = "#91a0ad"; ctx.font = "13px Segoe UI"; ctx.textAlign = "left";
+    ctx.fillText(data.message || "Waiting for telemetry…", 14, 26);
+    return;
+  }
+  const flip = data.mirrored ? -1 : 1;
+  const xs = pts.map(p => p[0] * flip), zs = pts.map(p => p[1]);
+  const minX = Math.min(...xs), maxX = Math.max(...xs), minZ = Math.min(...zs), maxZ = Math.max(...zs);
+  const pad = 34;
+  const k = Math.min((w - 2 * pad) / Math.max(1, maxX - minX), (h - 2 * pad) / Math.max(1, maxZ - minZ));
+  const offX = (w - (maxX - minX) * k) / 2, offY = (h - (maxZ - minZ) * k) / 2;
+  const px = x => offX + (x * flip - minX) * k;
+  const py = z => offY + (z - minZ) * k;
+  const cx = (minX + maxX) / 2, cz = (minZ + maxZ) / 2;
+  const starts = data.sector_starts_m || [null, null];
+
+  // track: a wide dark band, then the racing line coloured by sector
+  ctx.lineJoin = "round"; ctx.lineCap = "round";
+  ctx.strokeStyle = "#2b333d"; ctx.lineWidth = 12;
+  ctx.beginPath();
+  pts.forEach((p, i) => i ? ctx.lineTo(px(p[0]), py(p[1])) : ctx.moveTo(px(p[0]), py(p[1])));
+  ctx.closePath(); ctx.stroke();
+  ctx.lineWidth = 4;
+  for (let i = 0; i < pts.length; i++) {
+    const a = pts[i], b = pts[(i + 1) % pts.length];
+    ctx.strokeStyle = SECTOR_COLORS[sectorIndex(a[2], starts)];
+    ctx.beginPath(); ctx.moveTo(px(a[0]), py(a[1])); ctx.lineTo(px(b[0]), py(b[1])); ctx.stroke();
+  }
+
+  // a tick across the track at a lap distance
+  function tick(distance, color, label) {
+    let i = pts.findIndex(p => p[2] >= distance);
+    if (i < 0) i = 0;
+    const a = pts[i], b = pts[(i + 1) % pts.length];
+    const dx = px(b[0]) - px(a[0]), dy = py(b[1]) - py(a[1]);
+    const len = Math.hypot(dx, dy) || 1, nx = -dy / len, ny = dx / len;
+    const x0 = px(a[0]), y0 = py(a[1]);
+    ctx.strokeStyle = color; ctx.lineWidth = 3;
+    ctx.beginPath(); ctx.moveTo(x0 - nx * 11, y0 - ny * 11); ctx.lineTo(x0 + nx * 11, y0 + ny * 11); ctx.stroke();
+    if (label) {
+      const out = (x0 - px(cx * flip)) * nx + (y0 - py(cz)) * ny >= 0 ? 1 : -1;
+      labels.push([label, color, x0 + nx * 30 * out, y0 + ny * 30 * out + 4]);
+    }
+  }
+  const labels = [];
+  tick(0, "#ffffff", "START");
+  if (starts[0] != null) tick(starts[0], SECTOR_COLORS[1], "S2");
+  if (starts[1] != null) tick(starts[1], SECTOR_COLORS[2], "S3");
+
+  // corners: apex dot and number, on the outside of the bend
+  const n = pts.length;
+  for (const c of data.corners) {
+    const x0 = px(c.x), y0 = py(c.z);
+    let i = pts.findIndex(p => p[2] >= c.apex_m);
+    if (i < 0) i = 0;
+    const a = pts[(i - 3 + n) % n], b = pts[(i + 3) % n];
+    const ax = px(a[0]), ay = py(a[1]), bx = px(b[0]), by = py(b[1]);
+    const clockwise = (x0 - ax) * (by - y0) - (y0 - ay) * (bx - x0) > 0;
+    let vx = by - ay, vy = -(bx - ax);            // left of the direction of travel
+    if (!clockwise) { vx = -vx; vy = -vy; }
+    const vl = Math.hypot(vx, vy) || 1; vx /= vl; vy /= vl;
+    ctx.fillStyle = "#e8edf2";
+    ctx.beginPath(); ctx.arc(x0, y0, 2.5, 0, 2 * Math.PI); ctx.fill();
+    const lx = x0 + vx * 17, ly = y0 + vy * 17;
+    ctx.fillStyle = "#181d24"; ctx.strokeStyle = "#5b6b7c"; ctx.lineWidth = 1;
+    ctx.beginPath(); ctx.arc(lx, ly, 10, 0, 2 * Math.PI); ctx.fill(); ctx.stroke();
+    ctx.fillStyle = "#e8edf2"; ctx.font = "600 11px Segoe UI"; ctx.textAlign = "center";
+    ctx.fillText(String(c.number), lx, ly + 4);
+  }
+
+  // start and sector labels, outlined so they stay readable over corner numbers
+  ctx.font = "600 11px Segoe UI"; ctx.textAlign = "center"; ctx.lineWidth = 4; ctx.strokeStyle = "#181d24";
+  for (const [text, color, lx, ly] of labels) {
+    ctx.strokeText(text, lx, ly); ctx.fillStyle = color; ctx.fillText(text, lx, ly);
+  }
+
+  // cars: others grey, picked driver orange, you blue on top
+  const cars = [...data.cars].sort((a, b) => (a.me - b.me) || (a.rival - b.rival));
+  for (const car of cars) {
+    const x0 = px(car.x), y0 = py(car.z);
+    const r = car.me ? 7 : 5;
+    ctx.fillStyle = car.me ? YOU : car.rival ? THEM : "#9ba8b5";
+    ctx.strokeStyle = "#101318"; ctx.lineWidth = 2;
+    ctx.beginPath(); ctx.arc(x0, y0, r, 0, 2 * Math.PI); ctx.fill(); ctx.stroke();
+    if (car.me || car.rival) {
+      ctx.font = "600 11px Segoe UI"; ctx.textAlign = "left";
+      ctx.fillText(car.me ? "YOU" : car.name, x0 + 9, y0 - 7);
+    }
+  }
+}
+
+function renderTrackMap(data) {
+  document.getElementById("map-track").textContent = data.track_name ? `(${data.track_name})` : "";
+  drawTrackMap(document.getElementById("track-map"), data);
+  const live = document.getElementById("map-live");
+  const p = data.player;
+  if (p && data.supported) {
+    const sector = p.sector || "--";
+    const cls = {S1: "s1", S2: "s2", S3: "s3"}[sector] || "";
+    let text = `<span class="${cls}">${esc(sector)}</span> · ${p.lap_distance_m} m`;
+    if (p.corner != null) text += ` · in turn ${p.corner}`;
+    else if (p.next_corner != null) text += ` · turn ${p.next_corner} (${p.next_corner_dir}) in ${p.next_corner_m} m`;
+    live.innerHTML = text;
+  } else {
+    live.textContent = "--";
+  }
+  const notes = [];
+  if (data.message) notes.push(data.message);
+  if (data.corners_from_lap) {
+    notes.push(`Corners from your lap ${data.corners_from_lap.lap} (${data.corners_from_lap.time}` +
+               `${data.corners_from_lap.valid ? "" : ", invalid"}).`);
+  }
+  if (data.corners.length) notes.push("Best / last: minimum speed through each corner, km/h.");
+  if (data.supported && !data.sectors_known) notes.push("Sector lines appear once you cross them.");
+  document.getElementById("map-note").textContent = notes.join(" ");
+  const lastLabel = data.last_lap ? `Lap ${data.last_lap.lap}` : "Last";
+  let rows = `<tr><th>Turn</th><th>Dir</th><th>Sector</th><th>Brake at</th><th>Gear</th>` +
+             `<th title="Minimum speed on your best lap, km/h">Best</th>` +
+             `<th title="Minimum speed on your last lap, km/h">${esc(lastLabel)}</th><th>Diff</th></tr>`;
+  for (const c of data.corners) {
+    const diff = (c.best_min_kph != null && c.last_min_kph != null) ? c.last_min_kph - c.best_min_kph : null;
+    const diffCell = diff == null ? "<td>--</td>" :
+      `<td class="${diff < 0 ? "slower" : diff > 0 ? "faster" : ""}">${diff > 0 ? "+" : ""}${diff}</td>`;
+    const here = p && p.corner === c.number ? ' class="me"' : "";
+    rows += `<tr${here}><td>T${c.number}</td><td>${c.direction}</td><td>${c.sector || "--"}</td>` +
+            `<td>${c.brake_point_m == null ? "no brake" : c.brake_point_m + " m"}</td><td>${c.gear ?? "--"}</td>` +
+            `<td>${c.best_min_kph ?? "--"}</td><td>${c.last_min_kph ?? "--"}</td>${diffCell}</tr>`;
+  }
+  document.getElementById("corner-table").innerHTML = data.corners.length ? rows : "";
+}
+
+async function refreshTrackMap() {
+  try {
+    const response = await fetch("/api/trackmap", { cache: "no-store" });
+    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+    lastMap = await response.json();
+    renderTrackMap(lastMap);
+  } catch (error) {
+    document.getElementById("map-note").textContent = `Dashboard connection error: ${error.message}`;
+  }
+}
+
+window.addEventListener("resize", () => {
+  refresh(); if (lastCompare) renderCompare(lastCompare); if (lastMap) renderTrackMap(lastMap);
+});
 refresh();
 refreshCompare();
+refreshTrackMap();
 refreshSetup();
+setInterval(refreshTrackMap, 250);
 setInterval(refresh, 1000);
 setInterval(refreshSetup, 1000);
 setInterval(refreshCompare, 500);
@@ -789,6 +976,90 @@ def _apply_compare_action(state: TelemetryState, request: Dict[str, object]) -> 
         raise ValueError(f"unknown action {action!r}")
 
 
+# --------------------------------------------------------------------------
+# Track map API: GET /api/trackmap
+# --------------------------------------------------------------------------
+OUTLINE_STEP_BINS = 2   # send one outline point every 10 m
+
+
+def _trackmap_data(state: TelemetryState) -> Dict[str, object]:
+    track_map = state.track_map
+    data: Dict[str, object] = {
+        "supported": track_map.supported, "track_name": track_map.track_name,
+        "message": "", "outline": [], "corners": [], "cars": [], "player": None,
+        "sector_starts_m": list(state.all_cars.sector_start_distances_m),
+        "length_m": track_map.length_m, "mirrored": track_map.mirrored,
+        "corners_from_lap": None, "last_lap": None,
+    }
+    if track_map.track_id is None:
+        data["message"] = "Waiting for the Session packet…"
+        return data
+    if not track_map.supported:
+        data["message"] = (f"The track map is only built for Melbourne. "
+                           f"This session is {track_map.track_name}.")
+        return data
+    outline = track_map.outline()
+    if outline is None:
+        data["message"] = f"Drawing the track: {track_map.outline_coverage():.0%} of the lap seen so far…"
+        return data
+    xs, zs = outline
+    points = [[round(xs[i], 1), round(zs[i], 1), round(i * BIN_M)]
+              for i in range(0, track_map.bins, OUTLINE_STEP_BINS)]
+    data["outline"] = points
+
+    best, last = track_map.best, track_map.last
+    corners = []
+    for corner in track_map.corners:
+        apex_bin = min(track_map.bins - 1, int(corner.apex_m / BIN_M))
+        row = corner.to_dict()
+        best_min = track_map.corner_min_speed(best, corner)
+        last_min = track_map.corner_min_speed(last, corner)
+        row.update({
+            "x": round(xs[apex_bin], 1), "z": round(zs[apex_bin], 1),
+            "best_min_kph": None if best_min is None else round(best_min),
+            "last_min_kph": None if last_min is None else round(last_min),
+        })
+        corners.append(row)
+    data["corners"] = corners
+    if best is not None:
+        data["corners_from_lap"] = {"lap": best.lap_number, "time": format_ms(best.lap_time_ms),
+                                    "valid": best.valid}
+    if last is not None:
+        data["last_lap"] = {"lap": last.lap_number, "time": format_ms(last.lap_time_ms)}
+    if not corners:
+        data["message"] = "Corners appear once you complete a full lap."
+
+    motion, laps = state.latest_motion_packet, state.latest_lap_data_packet
+    me = comparison.player_index(state)
+    rival = state.comparison.rival_car_index
+    if motion is not None and laps is not None:
+        for index, (car, lap) in enumerate(zip(motion.cars, laps.cars)):
+            if lap.raw.result_status not in ACTIVE_RESULT_STATUSES:
+                continue
+            data["cars"].append({
+                "index": index, "name": comparison.driver_name(state, index),
+                "position": lap.car_position, "x": round(car.world_position_x, 1),
+                "z": round(car.world_position_z, 1), "me": index == me, "rival": index == rival,
+            })
+    lap = state.player_lap_data
+    if lap is not None:
+        player: Dict[str, object] = {
+            "lap": lap.current_lap_number, "lap_distance_m": round(lap.lap_distance_m),
+            "sector": lap.sector_name, "corner": None, "next_corner": None, "next_corner_m": None,
+        }
+        inside = track_map.corner_at(lap.lap_distance_m)
+        if inside is not None:
+            player["corner"] = inside.number
+        upcoming = track_map.next_corner(lap.lap_distance_m)
+        if upcoming is not None:
+            player["next_corner"] = upcoming[0].number
+            player["next_corner_dir"] = upcoming[0].direction
+            player["next_corner_m"] = round(upcoming[1])
+        data["player"] = player
+    data["sectors_known"] = sector_of(0, state.all_cars.sector_start_distances_m) != ""
+    return data
+
+
 def start_dashboard(
     state: TelemetryState,
     data_lock: threading.Lock,
@@ -812,6 +1083,10 @@ def start_dashboard(
             elif path == "/api/setup":
                 with data_lock:
                     body = json.dumps(_setup_data(state)).encode("utf-8")
+                content_type = "application/json; charset=utf-8"
+            elif path == "/api/trackmap":
+                with data_lock:
+                    body = json.dumps(_trackmap_data(state)).encode("utf-8")
                 content_type = "application/json; charset=utf-8"
             else:
                 self.send_error(404, "Not found")

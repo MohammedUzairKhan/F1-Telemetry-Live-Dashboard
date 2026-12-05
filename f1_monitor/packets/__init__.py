@@ -8,7 +8,7 @@ from .registry import DECODERS, register_decoder
 # Importing a packet module registers its decoder. Add new packet modules here.
 from . import (  # noqa: F401
     session, lap_data, time_trial, car_status, car_damage, car_telemetry,
-    participants, session_history, car_setups, motion_ex,
+    participants, session_history, car_setups, motion_ex, motion,
 )
 
 from .common import WheelValues
@@ -22,3 +22,4 @@ from .participants import ParticipantData, ParticipantsPacket
 from .session_history import HistoryLap, SessionHistoryPacket
 from .car_setups import CarSetupData, CarSetupsPacket, RawCarSetup
 from .motion_ex import MotionExData, MotionExPacket
+from .motion import CarMotionData, MotionPacket

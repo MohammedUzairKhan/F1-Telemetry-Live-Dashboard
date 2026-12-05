@@ -17,3 +17,9 @@ references/
 .idea/
 .DS_Store
 Thumbs.db
+
+# Desktop app build output (build_app.bat)
+build/
+dist/
+*.spec
+f1_monitor_error.log

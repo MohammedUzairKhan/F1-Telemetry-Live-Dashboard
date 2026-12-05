@@ -1,8 +1,8 @@
 # F1 Telemetry Live Dashboard
 
-A live telemetry monitor for **F1 25**. It listens for the game's UDP telemetry, shows it in the terminal and in a local web dashboard, and saves the whole session to a CSV file when you stop it.
+A live telemetry monitor for **F1 25**. It listens for the game's UDP telemetry, shows it in a desktop app window (or the terminal plus a local web dashboard), and saves the whole session to a CSV file when you stop it.
 
-Pure Python 3 standard library: nothing to install.
+Pure Python 3 standard library: nothing to install. (Building the optional `.exe` installs PyInstaller.)
 
 ## Setup in the game
 
@@ -12,7 +12,26 @@ In F1 25, go to **Settings → Telemetry Settings** and set:
 - UDP IP Address: the IP of the PC running this monitor (`127.0.0.1` if it's the same machine)
 - UDP Port: **20777** (or match `--port`)
 
-## Running
+## Desktop app
+
+The dashboard can run as an app in its own window, with no terminal and no browser tabs:
+
+- **Double-click `f1_monitor/F1 Monitor.pyw`** (needs Python on the PC), or
+- **Build an `.exe`**: double-click `f1_monitor/build_app.bat`. It installs PyInstaller (and pywebview) and builds `f1_monitor/dist/F1 Monitor.exe`, a single file you can pin to the taskbar or copy anywhere. Python is not needed to run the `.exe`, only to build it.
+
+**Close the window to stop.** The session is then saved, as with Ctrl+C in the terminal, to a `sessions` folder next to the app (next to the `.exe` when built), and a message says where. It is saved even if the window crashes.
+
+The window is a native window if pywebview is installed (`pip install pywebview`), otherwise Microsoft Edge (or Chrome) in app mode: a plain window with no tabs or address bar, using its own profile so your normal browser isn't touched. If neither works, the dashboard opens in your default browser and a small "Press OK to stop and save" box ends the session.
+
+```bash
+python app.py                      # same as double-clicking F1 Monitor.pyw, but with a console
+python app.py --window browser     # force the Edge/Chrome app window
+python app.py --port 20778 --reference references/my_lap.json
+```
+
+The terminal display (`monitor.py`) works as before.
+
+## Running in the terminal
 
 ```bash
 cd f1_monitor
@@ -37,7 +56,20 @@ Press **Ctrl+C** to stop. Everything recorded is then saved to one CSV file, plu
 
 The terminal display uses ANSI codes, so use Windows Terminal or the Windows 10+ console. A tall window helps.
 
-## Lap comparison
+## Track map (Melbourne)
+
+At **Melbourne (Albert Park)** the dashboard opens with a live map of the track, built from the telemetry while you drive. Nothing about the circuit is hard-coded:
+
+- **Outline**: every car's position from the Motion packet, placed by its lap distance. With other cars on track it fills in within a lap.
+- **Sectors**: where your car's `sector` field in Lap Data changes from S1 to S2 and S2 to S3. The line is coloured by sector, with the start line and both sector lines marked.
+- **Corners**: found on your fastest complete lap (valid if possible), as soon as you finish a full lap. A corner is where the track bends (heading change of the positions, at least 15°), or where you slow by 25 km/h or more. Corners are numbered in lap order and each gets its direction (from your steering), apex (slowest point), braking point, gear and minimum speed.
+- **Live**: every car's dot (you in blue, the picked driver in orange), your sector, and the corner you're in or the next one and how far it is. The terminal shows the same under the live lap.
+- **Corner table**: minimum speed through each corner on your best lap and your last lap, with the difference, so you can see which corners you're losing speed in.
+
+The map is drawn top-down from the game's X and Z positions. If the corners you steer right into come out turning left on the map, it's flipped automatically.
+
+Other tracks show "only built for Melbourne" for now.
+
 
 Compare a lap of yours against a reference and see where the time goes:
 
@@ -113,33 +145,40 @@ Tips:
 python monitor.py               # in one window
 python simulator.py --speed 4   # in another: 6 cars, 4x real time
 python simulator.py --speed 4 --handling oversteer   # give your car a problem for the setup assistant
+python simulator.py --track melbourne --speed 4   # Melbourne, for the track map
 ```
 
 `--handling` can be `neutral` (default), `lockups`, `oversteer` (with wheelspin), `understeer` or `hot_tyres` (with fast rear wear).
 
+The simulated Melbourne is a rough sketch of Albert Park's shape (5,278 m, 14 corners in about the right order and directions), not the real layout, so the map you see from it won't match the real track. In the game the map comes from the real positions.
+
 Tests (also driven by the simulator, plus the recordings in `sessions/` if present):
 
 ```bash
-python -m unittest test_comparison test_setup_assistant -v
+python -m unittest test_comparison test_setup_assistant test_trackmap test_app -v
 ```
 
 ## Layout
 
 | File | Purpose |
 | --- | --- |
-| `monitor.py` | Entry point: socket loop and CSV export on exit |
+| `app.py`, `F1 Monitor.pyw` | Desktop app: the dashboard in its own window; saves the session when it closes |
+| `build_app.bat` | Builds `dist/F1 Monitor.exe` with PyInstaller |
+| `monitor.py` | Terminal entry point: socket loop and CSV export on exit |
 | `ingest.py` | Decodes a datagram and updates the state |
 | `state.py` | Everything remembered about the game |
 | `trackers.py` | Things worked out over time (lap history, tyre wear projection, every car's laps and speed traces) |
 | `comparison.py` | Lap comparison: references, live delta, sector and speed-trace comparison, you vs another driver |
 | `setup_assistant.py` | Setup assistant: handling measurements (lock-ups, wheelspin, balance, temperatures) and goal-based setup suggestions |
+| `trackmap.py` | Melbourne track map: outline from positions, sectors from Lap Data, corners from your telemetry |
 | `recorder.py` | Stores every value and exports it to CSV |
 | `panels.py` | What is drawn in the terminal |
 | `dashboard.py` | Local web dashboard server |
 | `formatting.py` | Text helpers |
 | `simulator.py` | Sends a simulated session for testing without the game |
-| `test_comparison.py`, `test_setup_assistant.py` | Tests |
-| `packets/` | One decoder per packet type (header, session, lap data, car telemetry, status, damage, time trial, participants, session history, car setups, motion ex) |
+| `sim_tracks.py` | The simulator's tracks (the made-up default and the Melbourne sketch) |
+| `test_comparison.py`, `test_setup_assistant.py`, `test_trackmap.py`, `test_app.py` | Tests |
+| `packets/` | One decoder per packet type (header, motion, session, lap data, car telemetry, status, damage, time trial, participants, session history, car setups, motion ex) |
 
 Recorded sessions go in `sessions/` and saved reference laps in `references/`; neither is tracked by git.
 
