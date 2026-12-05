@@ -26,8 +26,20 @@ PAGE = r"""<!doctype html>
   <style>
     :root { color-scheme: dark; font-family: "Segoe UI", sans-serif; background: #101318; color: #e8edf2; }
     * { box-sizing: border-box; }
-    body { margin: 0; padding: 18px; }
+    body { margin: 0; padding: 18px 18px 18px 18px; margin-right: 200px; }
     header { display: flex; align-items: baseline; gap: 18px; flex-wrap: wrap; margin: 0 auto 12px; max-width: 1200px; }
+    nav#screens { position: fixed; top: 0; right: 0; bottom: 0; width: 200px; background: #151a21;
+      border-left: 1px solid #29313b; padding: 18px 10px; display: flex; flex-direction: column; gap: 4px; overflow-y: auto; }
+    nav#screens .nav-title { font-size: 12px; color: #91a0ad; text-transform: uppercase; letter-spacing: .06em; margin: 0 8px 8px; }
+    nav#screens a { display: block; padding: 9px 12px; border-radius: 6px; color: #c5cdd5; text-decoration: none; font-size: 14px; }
+    nav#screens a:hover { background: #222a33; color: #e8edf2; }
+    nav#screens a.active { background: #54a8ff; color: #0b1016; font-weight: 600; }
+    nav#screens .nav-delta { margin: auto 8px 0; font-size: 12px; color: #91a0ad; }
+    nav#screens .nav-delta b { display: block; font-size: 22px; color: #e8edf2; font-variant-numeric: tabular-nums; }
+    nav#screens .nav-delta b.slower { color: #ff6d79; } nav#screens .nav-delta b.faster { color: #62d69b; }
+    .screen { display: none; }
+    .screen.active { display: block; }
+    .screen > h2:first-child { margin-top: 4px; }
     h1 { font-size: 20px; margin: 0; }
     h2 { font-size: 16px; margin: 22px 0 6px; }
     #status { color: #91a0ad; font-size: 13px; }
@@ -67,7 +79,10 @@ PAGE = r"""<!doctype html>
     #corner-table th, #corner-table td { padding: 4px 6px; }
     #map-live { font-size: 18px; font-weight: 600; margin: 2px 0 8px; }
     .s1 { color: #ff6d79; } .s2 { color: #54a8ff; } .s3 { color: #ffd84d; }
-    @media (max-width: 700px) { body { padding: 8px; } canvas { height: 210px; } #live-delta { font-size: 30px; } }
+    @media (max-width: 700px) { body { padding: 8px; margin-right: 0; padding-bottom: 64px; } canvas { height: 210px; } #live-delta { font-size: 30px; }
+      nav#screens { top: auto; left: 0; width: auto; height: auto; flex-direction: row; padding: 6px; border-left: 0; border-top: 1px solid #29313b; overflow-x: auto; }
+      nav#screens .nav-title, nav#screens .nav-delta { display: none; }
+      nav#screens a { white-space: nowrap; padding: 8px 10px; } }
   </style>
 </head>
 <body>
@@ -75,7 +90,17 @@ PAGE = r"""<!doctype html>
     <h1>F1 Telemetry</h1>
     <span id="status">Waiting for telemetry…</span>
   </header>
+  <nav id="screens" aria-label="Screens">
+    <div class="nav-title">Screens</div>
+    <a href="#map" data-screen="map">Track map</a>
+    <a href="#compare" data-screen="compare">Lap comparison</a>
+    <a href="#drivers" data-screen="drivers">Other drivers</a>
+    <a href="#setup" data-screen="setup">Setup assistant</a>
+    <a href="#tyres" data-screen="tyres">Tyres</a>
+    <div class="nav-delta">Live delta<b id="nav-delta">--.---</b></div>
+  </nav>
   <main>
+    <div class="screen" id="screen-map">
     <h2>Track map <span id="map-track" class="muted"></span></h2>
     <div class="map-layout">
       <section class="chart"><canvas id="track-map"></canvas></section>
@@ -85,7 +110,9 @@ PAGE = r"""<!doctype html>
         <div class="table-wrap"><table id="corner-table"></table></div>
       </section>
     </div>
+    </div>
 
+    <div class="screen" id="screen-compare">
     <h2>Lap comparison</h2>
     <section class="card">
       <div class="controls">
@@ -110,19 +137,27 @@ PAGE = r"""<!doctype html>
     </section>
     <section class="chart"><canvas id="cmp-speed"></canvas></section>
     <section class="chart"><canvas id="cmp-delta"></canvas></section>
+    </div>
 
+    <div class="screen" id="screen-drivers">
     <h2 id="rival-title">You vs another driver</h2>
     <section class="card">
+      <div class="controls" style="margin-bottom:10px">
+        <label>Driver
+          <select id="rival-pick"></select></label>
+      </div>
       <div id="rival-summary" class="muted">Pick a driver above, or click one in the table below.</div>
       <div class="two-col">
         <div class="table-wrap"><table id="rival-best"></table></div>
         <div class="table-wrap"><table id="rival-laps"></table></div>
       </div>
     </section>
+    <section class="card"><div class="table-wrap"><table id="drivers"></table></div></section>
     <section class="chart"><canvas id="rival-speed"></canvas></section>
     <section class="chart"><canvas id="rival-delta"></canvas></section>
-    <section class="card"><div class="table-wrap"><table id="drivers"></table></div></section>
+    </div>
 
+    <div class="screen" id="screen-setup">
     <h2>Setup assistant</h2>
     <section class="card">
       <div class="goals" id="setup-goals"></div>
@@ -132,11 +167,14 @@ PAGE = r"""<!doctype html>
       <ul id="setup-found"></ul>
       <div class="table-wrap"><table id="setup-table"></table></div>
     </section>
+    </div>
 
+    <div class="screen" id="screen-tyres">
     <h2>Tyres <span class="muted">(horizontal axis: race distance, km)</span></h2>
     <section class="chart"><canvas id="surface"></canvas></section>
     <section class="chart"><canvas id="wear"></canvas></section>
     <section class="chart"><canvas id="rate"></canvas></section>
+    </div>
   </main>
 <script>
 const wheels = [
@@ -426,6 +464,7 @@ function renderCompare(data) {
   fillSelect("compared-lap", opts.compared_laps, opts.compared_value);
   fillSelect("reference", opts.references, opts.reference_value);
   fillSelect("rival", opts.drivers, opts.rival_value);
+  fillSelect("rival-pick", opts.drivers, opts.rival_value);
   fillSelect("saved", opts.saved, opts.saved.length ? opts.saved[0].value : "");
   document.getElementById("load-saved").disabled = !opts.saved.length;
 
@@ -437,6 +476,8 @@ function renderCompare(data) {
     const d = cmp.compared_lap_time_ms - cmp.reference_lap_time_ms;
     live.textContent = fmtDelta(d); live.className = d > 0 ? "slower" : "faster";
   } else { live.textContent = "--.---"; live.className = ""; }
+  const navDelta = document.getElementById("nav-delta");  // also shown in the screen pane
+  navDelta.textContent = live.textContent; navDelta.className = live.className;
   document.getElementById("compare-labels").textContent =
     `${cmp.compared_label} (${fmtMs(cmp.compared_lap_time_ms)}) vs ${cmp.reference_label} (${fmtMs(cmp.reference_lap_time_ms)})`;
   document.getElementById("compare-message").textContent = data.settings.message || "";
@@ -535,8 +576,10 @@ document.getElementById("reference").addEventListener("change", e => {
   const [kind, lap] = e.target.value.split(":");
   sendCompare({action: "set_reference", kind, lap: lap === undefined ? null : Number(lap)});
 });
-document.getElementById("rival").addEventListener("change", e =>
-  sendCompare({action: "set_rival", car_index: e.target.value === "" ? null : Number(e.target.value)}));
+for (const id of ["rival", "rival-pick"]) {
+  document.getElementById(id).addEventListener("change", e =>
+    sendCompare({action: "set_rival", car_index: e.target.value === "" ? null : Number(e.target.value)}));
+}
 document.getElementById("save").addEventListener("click", () => sendCompare({action: "save"}));
 document.getElementById("load-saved").addEventListener("click", () =>
   sendCompare({action: "load", path: document.getElementById("saved").value}));
@@ -716,9 +759,29 @@ async function refreshTrackMap() {
   }
 }
 
-window.addEventListener("resize", () => {
+function redrawAll() {
   refresh(); if (lastCompare) renderCompare(lastCompare); if (lastMap) renderTrackMap(lastMap);
-});
+}
+window.addEventListener("resize", redrawAll);
+
+// Screens: one feature per screen, picked in the pane on the right. The address (#map,
+// #compare, ...) says which, so a reload or the back button keeps your place.
+const SCREENS = ["map", "compare", "drivers", "setup", "tyres"];
+function showScreen(name) {
+  if (!SCREENS.includes(name)) name = localStorage.getItem("f1-screen") || "map";
+  if (!SCREENS.includes(name)) name = "map";
+  for (const id of SCREENS) {
+    document.getElementById(`screen-${id}`).classList.toggle("active", id === name);
+  }
+  for (const link of document.querySelectorAll("nav#screens a")) {
+    link.classList.toggle("active", link.dataset.screen === name);
+  }
+  try { localStorage.setItem("f1-screen", name); } catch (error) { /* storage may be off */ }
+  window.scrollTo(0, 0);
+  redrawAll();  // charts on a hidden screen have no size until it is shown
+}
+window.addEventListener("hashchange", () => showScreen(location.hash.slice(1)));
+showScreen(location.hash.slice(1));
 refresh();
 refreshCompare();
 refreshTrackMap();
