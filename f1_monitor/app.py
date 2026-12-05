@@ -54,11 +54,12 @@ from state import TelemetryState  # noqa: E402
 
 def show_message(text: str, error: bool = False) -> None:
     """A message box on Windows (there may be no console), printed text elsewhere."""
-    print(text, file=sys.stderr if error else sys.stdout)
     if sys.platform == "win32":
         import ctypes
         icon = 0x10 if error else 0x40          # MB_ICONERROR / MB_ICONINFORMATION
         ctypes.windll.user32.MessageBoxW(None, text, APP_NAME, icon | 0x10000)  # MB_SETFOREGROUND
+    elif error:
+        print(text, file=sys.stderr)
 
 
 def wait_for_stop_box(url: str) -> None:
@@ -175,7 +176,9 @@ def run_app(
     except OSError as error:
         raise RuntimeError(
             f"Couldn't listen for telemetry on UDP port {udp_port}: {error}\n\n"
-            "Is F1 Monitor (or monitor.py) already running?") from error
+            "Another program is using that port: F1 Monitor or monitor.py, or another "
+            "telemetry app. Close it, or set a different UDP port in the game and start "
+            "F1 Monitor with --port (e.g. --port 20778).") from error
 
     state = TelemetryState()
     if reference:
